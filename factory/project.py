@@ -84,6 +84,9 @@ def status_text(root: Path) -> str:
         lines.append(f"{t['id']:<14} {t['kind']:<5} {t['status']:<12} {t['attempt']:<5} {t['claimed_by'] or '-':<12} {desc}")
     for t in tasks.pending_gates(s):
         lines.append(f"\n→ Plan {t['id']} approuvé et mergé : relisez-le puis lancez `factory proceed {t['id']}`")
+        overrides = [it for it in t["output"] or [] if it.get("checks")]
+        for it in overrides:
+            lines.append(f"  ⚠ {it['id']} remplace les checks globaux par : {it['checks']}")
     for t in s["tasks"]:
         if t["status"] == tasks.BLOCKED:
             reason = t["feedback"][-1]["reason"] if t["feedback"] else "?"

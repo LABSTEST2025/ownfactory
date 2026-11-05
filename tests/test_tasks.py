@@ -64,6 +64,8 @@ class PlanTest(unittest.TestCase):
             [{"id": "a", "desc": "x", "done_when": "y", "depends": ["b"]},
              {"id": "b", "desc": "x", "done_when": "y", "depends": ["a"]}],
             [{"id": "a", "desc": "", "done_when": "y"}],
+            [{"id": "a", "desc": "x", "done_when": "y", "checks": "  "}],
+            [{"id": "a", "desc": "x", "done_when": "y", "checks": ["make", "test"]}],
         ]
         for items in bad:
             with self.subTest(items=items), self.assertRaises(T.PlanError):
@@ -81,6 +83,20 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(T.get(s, "P1-b")["depends"], ["P1-a"])
         with self.assertRaises(T.TransitionError):
             T.expand_plan(s, p, "human")
+
+    def test_task_checks_override_global_ones(self):
+        p = T.new_task("P1", "plan", "d", "w", "g")
+        p["output"] = T.validate_plan_items([{"id": "a", "desc": "x", "done_when": "y", "checks": " true "},
+                                             {"id": "b", "desc": "x", "done_when": "y"}])
+        p["status"] = T.MERGED
+        s = state_with(p)
+        T.expand_plan(s, p, "human")
+        self.assertEqual(T.effective_checks(T.get(s, "P1-a"), "make test"), "true")
+        self.assertEqual(T.effective_checks(T.get(s, "P1-b"), "make test"), "make test")
+        self.assertEqual(T.effective_checks(p, "make test"), "")   # plans are never checked
+        legacy = T.new_task("x", "code", "d", "w", "g")
+        del legacy["checks"]                                      # state written before this field existed
+        self.assertEqual(T.effective_checks(legacy, "make test"), "make test")
 
 
 if __name__ == "__main__":

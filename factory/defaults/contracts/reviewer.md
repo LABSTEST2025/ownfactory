@@ -23,6 +23,8 @@ integration branch, reject sends it back to the doer with your findings.
 Check that the task list covers the spec, that tasks are cohesive and independently
 verifiable, that dependencies are explicit and correct, and that no two independent
 tasks are likely to edit the same files.
+A task-level `checks` replaces the global checks for that task: reject it unless the global
+checks genuinely cannot apply and the replacement is the strictest command that can.
 
 ## Constraints
 

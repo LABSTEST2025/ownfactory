@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 from factory.config import Config, Role
+from factory.tasks import effective_checks
 
 DOER_CODE_SCHEMA = """{
   "status": "done" | "blocked",
@@ -18,7 +19,8 @@ DOER_PLAN_SCHEMA = """{
   "blocked_reason": "required when status is blocked",
   "tasks": [
     {"id": "short-kebab-id", "desc": "what to build, boundaries, files/modules concerned",
-     "done_when": "observable standard the reviewer will apply", "depends": ["other-id"]}
+     "done_when": "observable standard the reviewer will apply", "depends": ["other-id"],
+     "checks": "OPTIONAL shell command replacing the global checks for this task only"}
   ]
 }"""
 
@@ -58,8 +60,10 @@ def _header(cfg: Config, role: Role, task: dict) -> str:
 
 def doer_prompt(cfg: Config, role: Role, task: dict, result_path: str) -> str:
     schema = DOER_PLAN_SCHEMA if task["kind"] == "plan" else DOER_CODE_SCHEMA
-    checks = f"\n- After you stop, the supervisor runs `{cfg.checks}`; failure sends the task back to you." \
-        if cfg.checks and task["kind"] == "code" else ""
+    cmd = effective_checks(task, cfg.checks)
+    checks = f"\n- After you stop, the supervisor runs `{cmd}`; failure sends the task back to you." if cmd else ""
+    if task["kind"] == "plan":
+        checks = f"\n- Global checks run on every code task without its own `checks`: `{cfg.checks or '(none)'}`."
     finish = (
         "# HOW TO FINISH\n"
         "- The current directory is your git worktree. Work only here.\n"
@@ -78,6 +82,7 @@ def review_prompt(cfg: Config, role: Role, task: dict, result_path: str, stat: s
         f"## Doer's summary (claims to verify, not evidence)\n{task['summary'] or '(none)'}",
     ]
     if task["kind"] == "plan":
+        sections.append(f"## Global checks\n`{cfg.checks or '(none)'}` — applies to every task without its own `checks`")
         sections.append("## Proposed task list\n```json\n" + json.dumps(task["output"], indent=2, ensure_ascii=False) + "\n```")
     sections.append(f"## Changes since the integration branch\n```\n{stat or '(no file change)'}\n```\n\n```diff\n{diff}\n```")
     sections.append(_feedback(task))
@@ -85,6 +90,8 @@ def review_prompt(cfg: Config, role: Role, task: dict, result_path: str, stat: s
         "# HOW TO FINISH\n"
         "- The current directory contains the submitted work. You may read files and run tests.\n"
         "- Do NOT modify any file: changes are discarded and your verdict ignored.\n"
+        + (f"- Mechanical checks `{effective_checks(task, cfg.checks)}` already passed.\n"
+           if effective_checks(task, cfg.checks) else "") +
         f"- Before you stop, write ONLY this JSON object to `{result_path}`:\n\n```json\n{REVIEW_SCHEMA}\n```"
     )
     return "\n\n".join(s for s in sections if s)

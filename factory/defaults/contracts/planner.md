@@ -13,6 +13,10 @@ each in its own worktree, each reviewed independently, then merged in dependency
   independent tasks editing the same file: merge conflicts will block them.
 - **Right size.** Roughly one focused session of work each (one module, one feature slice,
   with its tests). Prefer 3–8 tasks; more only when the goal truly requires it.
+- **Checks.** Every code task must pass the global mechanical checks (their command is given
+  in HOW TO FINISH). If they cannot apply to a task (e.g. a scaffold with no tests yet, a docs-only
+  change), give that task its own `checks` command — the strictest one that still applies. Never
+  use `checks` to dodge a failing test. Omit the field otherwise.
 - **Observable "done when".** Concrete, checkable standards: behavior, tests, constraints
   ("existing behavior preserved", "no new dependency"). Not "code is clean".
 

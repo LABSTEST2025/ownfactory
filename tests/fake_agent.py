@@ -5,6 +5,7 @@
 - reviewer: rejects the first attempt of tasks ending in "-a", approves the rest;
             FAKE_ALWAYS_REJECT=1 rejects everything, FAKE_TAMPER=1 edits a tracked file,
             FAKE_ARTEFACT=1 leaves an untracked artefact (like __pycache__).
+FAKE_TASK_CHECKS=<cmd> makes the planner give task `a` its own checks.
 """
 
 import json
@@ -23,6 +24,8 @@ if role == "planner":
         {"id": "a", "desc": "create a file", "done_when": "file exists", "depends": []},
         {"id": "b", "desc": "create b file", "done_when": "file exists", "depends": ["a"]},
     ]}
+    if os.environ.get("FAKE_TASK_CHECKS"):
+        data["tasks"][0]["checks"] = os.environ["FAKE_TASK_CHECKS"]
 elif role == "coder":
     Path(f"{task_id}.txt").write_text(f"{task_id} attempt {attempt}\n")
     data = {"status": "done", "summary": f"wrote {task_id}.txt"}

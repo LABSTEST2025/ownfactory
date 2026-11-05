@@ -58,7 +58,8 @@ def new_state(spec: str) -> dict:
 
 
 def new_task(task_id: str, kind: str, desc: str, done_when: str, spec: str,
-             depends: list[str] | tuple[str, ...] = (), parent: str | None = None) -> dict:
+             depends: list[str] | tuple[str, ...] = (), parent: str | None = None,
+             checks: str | None = None) -> dict:
     return {
         "id": task_id,
         "kind": kind,
@@ -67,6 +68,7 @@ def new_task(task_id: str, kind: str, desc: str, done_when: str, spec: str,
         "spec": spec,
         "depends": list(depends),
         "parent": parent,
+        "checks": checks,           # None: the global [factory] checks apply
         "status": TODO,
         "attempt": 0,
         "review_failures": 0,
@@ -182,7 +184,11 @@ def validate_plan_items(items: object) -> list[dict]:
         deps = it.get("depends", [])
         if not isinstance(deps, list) or not all(isinstance(d, str) for d in deps):
             raise PlanError(f"tasks[{i}].depends doit être une liste d'ids")
-        out.append({"id": tid, "desc": desc.strip(), "done_when": done.strip(), "depends": list(dict.fromkeys(deps))})
+        checks = it.get("checks")
+        if checks is not None and (not isinstance(checks, str) or not checks.strip()):
+            raise PlanError(f"tasks[{i}].checks doit être une commande non vide (omettre le champ = checks globaux)")
+        out.append({"id": tid, "desc": desc.strip(), "done_when": done.strip(), "depends": list(dict.fromkeys(deps)),
+                    "checks": checks.strip() if checks else None})
     graph = {it["id"]: it["depends"] for it in out}
     for tid, deps in graph.items():
         for d in deps:
@@ -221,12 +227,20 @@ def expand_plan(state: dict, plan: dict, actor: str) -> list[str]:
         if cid in existing:
             raise TransitionError(f"tâche {cid} déjà existante")
         deps = [f"{plan['id']}-{d}" for d in it["depends"]]
-        state["tasks"].append(new_task(cid, "code", it["desc"], it["done_when"], plan["spec"], deps, parent=plan["id"]))
+        state["tasks"].append(new_task(cid, "code", it["desc"], it["done_when"], plan["spec"], deps,
+                                       parent=plan["id"], checks=it.get("checks")))
         created.append(cid)
     plan["expanded"] = True
     state["events"].append({"at": now_iso(), "task": plan["id"], "from": MERGED, "to": MERGED, "by": actor,
                             "note": f"plan lancé : {', '.join(created)}"})
     return created
+
+
+def effective_checks(task: dict, default: str) -> str:
+    """Mechanical checks for a code task: its own command if the approved plan set one, else the global one."""
+    if task["kind"] != "code":
+        return ""
+    return task.get("checks") or default
 
 
 def pending_gates(state: dict) -> list[dict]:

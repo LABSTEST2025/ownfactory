@@ -191,11 +191,12 @@ class Supervisor:
         if parsed["status"] == "blocked":
             self._block(tid, tasks.IN_PROGRESS, f"bloqué par l'agent : {parsed['blocked_reason']}")
             return
-        if task["kind"] == "code" and self.cfg.checks:
-            ok, out = run_shell(self.cfg.checks, wt)
+        checks = tasks.effective_checks(task, self.cfg.checks)
+        if checks:
+            ok, out = run_shell(checks, wt)
             gitops.remove_untracked(wt)
             if not ok:
-                self._reject(tid, tasks.IN_PROGRESS, f"checks échoués (`{self.cfg.checks}`) :\n{out}")
+                self._reject(tid, tasks.IN_PROGRESS, f"checks échoués (`{checks}`) :\n{out}")
                 return
 
         def submit(s: dict, t: dict) -> None:

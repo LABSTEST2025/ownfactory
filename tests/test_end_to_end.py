@@ -125,6 +125,29 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(p1["status"], tasks.BLOCKED)
         self.assertIn("revue invalide 3 fois", p1["feedback"][-1]["reason"])
 
+    def test_task_checks_replace_global_checks(self):
+        cfg = self.cfg_path.read_text().replace('checks = "ls *.txt && mkdir -p build && touch build/out"',
+                                                'checks = "test -f never-there"')
+        self.cfg_path.write_text(cfg)
+        project.init(self.repo, "goal.md", self.cfg_path)
+        with mock.patch.dict(os.environ, {"FAKE_TASK_CHECKS": "test -f P1-a.txt"}):
+            self.sup("planner").run_once()
+        self.sup("reviewer").run_once()
+        self.assertIn("test -f P1-a.txt", project.status_text(self.repo))   # surfaced at the human gate
+        project.proceed(self.repo, "P1")
+        coder, reviewer = self.sup("coder"), self.sup("reviewer")
+        coder.run_once()
+        self.assertEqual(self.status("P1-a"), tasks.TO_REVIEW)             # own checks pass
+        reviewer.run_once()
+        reviewer.run_once()                                                 # first attempt rejected by fake reviewer
+        coder.run_once()
+        reviewer.run_once()
+        self.assertEqual(self.status("P1-a"), tasks.MERGED)
+        coder.run_once()                                                    # P1-b: global checks fail
+        b = tasks.get(self.state(), "P1-b")
+        self.assertEqual(b["status"], tasks.TODO)
+        self.assertIn("test -f never-there", b["feedback"][-1]["reason"])
+
     def test_init_refuses_uncommitted_goal(self):
         (self.repo / "other.md").write_text("x")
         with self.assertRaises(project.ProjectError):
