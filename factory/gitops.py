@@ -88,6 +88,16 @@ def is_clean(wt: Path) -> bool:
     return git(wt, "status", "--porcelain").stdout.strip() == ""
 
 
+def has_tracked_changes(wt: Path) -> bool:
+    """Modified/deleted/staged tracked files. Untracked files (build or test artefacts) don't count."""
+    return git(wt, "status", "--porcelain", "--untracked-files=no").stdout.strip() != ""
+
+
+def remove_untracked(wt: Path) -> None:
+    """Drop untracked, non-ignored files (artefacts left by checks) so they never get committed."""
+    git(wt, "clean", "-fd")
+
+
 def discard_changes(wt: Path) -> None:
     git(wt, "reset", "--hard")
     git(wt, "clean", "-fd")

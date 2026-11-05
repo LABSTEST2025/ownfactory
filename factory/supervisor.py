@@ -193,6 +193,7 @@ class Supervisor:
             return
         if task["kind"] == "code" and self.cfg.checks:
             ok, out = run_shell(self.cfg.checks, wt)
+            gitops.remove_untracked(wt)
             if not ok:
                 self._reject(tid, tasks.IN_PROGRESS, f"checks échoués (`{self.cfg.checks}`) :\n{out}")
                 return
@@ -230,9 +231,9 @@ class Supervisor:
         except results.ResultError as e:
             error = str(e)
         result_path.unlink(missing_ok=True)
-        if not gitops.is_clean(wt):
-            gitops.discard_changes(wt)
-            error = "le reviewer a modifié des fichiers (modifications annulées)"
+        if gitops.has_tracked_changes(wt):
+            error = "le reviewer a modifié des fichiers suivis (modifications annulées)"
+        gitops.discard_changes(wt)  # also drops artefacts of the reviewer's own test runs
         if timed_out:
             error = f"timeout après {self.role.timeout_minutes} min"
         if error:

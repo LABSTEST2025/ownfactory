@@ -8,6 +8,9 @@ core_contract = "contracts/CORE.md"
 max_attempts = 3            # tentatives d'un doer (et revues invalides) avant BLOCKED : circuit breaker
 lease_minutes = 120         # une tâche réclamée depuis plus longtemps est rendue (agent crashé)
 checks = ""                 # plancher mécanique avant revue des tâches code, ex. "make test"
+# Les checks tournent sur TOUTES les tâches code, y compris celles sans test (squelette…).
+# Python >= 3.12 : `unittest discover` sort en 5 quand aucun test ne tourne ; tolérez-le :
+#   checks = "python3 -m unittest discover -s tests; c=$?; [ $c -eq 0 ] || [ $c -eq 5 ]"
 post_worktree = ""          # préparation de chaque worktree neuf, ex. "uv sync" ou "npm ci"
 review_diff_limit = 60000   # taille max (caractères) du diff injecté dans le prompt du reviewer
 

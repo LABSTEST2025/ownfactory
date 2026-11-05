@@ -3,7 +3,8 @@
 - planner : proposes tasks `a` and `b` (b depends on a)
 - coder   : creates <task-id>.txt
 - reviewer: rejects the first attempt of tasks ending in "-a", approves the rest;
-            FAKE_ALWAYS_REJECT=1 rejects everything, FAKE_TAMPER=1 edits a file.
+            FAKE_ALWAYS_REJECT=1 rejects everything, FAKE_TAMPER=1 edits a tracked file,
+            FAKE_ARTEFACT=1 leaves an untracked artefact (like __pycache__).
 """
 
 import json
@@ -27,7 +28,11 @@ elif role == "coder":
     data = {"status": "done", "summary": f"wrote {task_id}.txt"}
 else:
     if os.environ.get("FAKE_TAMPER"):
-        Path("tampered.txt").write_text("x")
+        with open("goal.md", "a") as fh:
+            fh.write("tampered\n")
+    if os.environ.get("FAKE_ARTEFACT"):
+        Path("__pycache__").mkdir(exist_ok=True)
+        Path("__pycache__/x.pyc").write_text("x")
     reject = os.environ.get("FAKE_ALWAYS_REJECT") or (task_id.endswith("-a") and attempt == 1)
     if reject:
         data = {"verdict": "reject", "summary": "not good enough",

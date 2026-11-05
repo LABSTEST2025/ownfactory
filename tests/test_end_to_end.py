@@ -34,7 +34,7 @@ class EndToEndTest(unittest.TestCase):
         cfg_dir = self.tmp / "cfg"
         shutil.copytree(config.DEFAULTS_DIR, cfg_dir)
         text = (cfg_dir / "factory.toml").read_text()
-        text = text.replace('checks = ""', 'checks = "ls *.txt"')
+        text = text.replace('checks = ""', 'checks = "ls *.txt && mkdir -p build && touch build/out"')
         text = text.replace('provider = "claude"', 'provider = "fake"')
         text += f'\n[providers.fake]\ncommand = ["{sys.executable}", "{FAKE}"]\n'
         (cfg_dir / "factory.toml").write_text(text)
@@ -85,6 +85,7 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual((integ / "P1-a.txt").read_text(), "P1-a attempt 2\n")
         self.assertTrue((integ / "P1-b.txt").exists())
         self.assertFalse((integ / ".factory-result.json").exists())
+        self.assertFalse((integ / "build").exists())   # checks artefacts never committed
 
     def test_reviewer_rejecting_forever_blocks_the_task(self):
         project.init(self.repo, "goal.md", self.cfg_path)
@@ -104,7 +105,25 @@ class EndToEndTest(unittest.TestCase):
             self.sup("reviewer").run_once()
         p1 = tasks.get(self.state(), "P1")
         self.assertEqual((p1["status"], p1["review_failures"]), (tasks.TO_REVIEW, 1))
-        self.assertFalse((Layout(self.repo).task_wt("P1") / "tampered.txt").exists())
+        self.assertNotIn("tampered", (Layout(self.repo).task_wt("P1") / "goal.md").read_text())
+
+    def test_reviewer_untracked_artefacts_are_not_tampering(self):
+        project.init(self.repo, "goal.md", self.cfg_path)
+        self.sup("planner").run_once()
+        with mock.patch.dict(os.environ, {"FAKE_ARTEFACT": "1"}):
+            self.sup("reviewer").run_once()
+        self.assertEqual(self.status("P1"), tasks.MERGED)
+        self.assertFalse((Layout(self.repo).task_wt("P1") / "__pycache__").exists())
+
+    def test_blocked_by_invalid_reviews_records_why(self):
+        project.init(self.repo, "goal.md", self.cfg_path)
+        self.sup("planner").run_once()
+        with mock.patch.dict(os.environ, {"FAKE_TAMPER": "1"}):
+            for _ in range(3):
+                self.sup("reviewer").run_once()
+        p1 = tasks.get(self.state(), "P1")
+        self.assertEqual(p1["status"], tasks.BLOCKED)
+        self.assertIn("revue invalide 3 fois", p1["feedback"][-1]["reason"])
 
     def test_init_refuses_uncommitted_goal(self):
         (self.repo / "other.md").write_text("x")

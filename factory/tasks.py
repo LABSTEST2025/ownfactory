@@ -140,6 +140,8 @@ def invalid_review(state: dict, task: dict, actor: str, reason: str, max_attempt
     """A review produced no usable verdict: put the task back in the review queue."""
     task["review_failures"] += 1
     if task["review_failures"] >= max_attempts:
+        task["feedback"].append({"attempt": task["attempt"], "by": actor,
+                                 "reason": f"revue invalide {task['review_failures']} fois (problème du reviewer, pas du travail) : {reason}"})
         move(state, task, BLOCKED, actor, f"revue invalide {task['review_failures']} fois : {reason[:200]}")
     else:
         move(state, task, TO_REVIEW, actor, f"revue invalide : {reason[:200]}")
