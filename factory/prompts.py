@@ -1,0 +1,90 @@
+"""Prompt construction. The contract is prepended to every prompt (provider-agnostic)."""
+
+from __future__ import annotations
+
+import json
+
+from factory.config import Config, Role
+
+DOER_CODE_SCHEMA = """{
+  "status": "done" | "blocked",
+  "summary": "what you did, what you ran to validate it and the results, open points",
+  "blocked_reason": "required when status is blocked: what is missing and the questions to answer"
+}"""
+
+DOER_PLAN_SCHEMA = """{
+  "status": "done" | "blocked",
+  "summary": "decomposition rationale: boundaries, shared interfaces and who owns them",
+  "blocked_reason": "required when status is blocked",
+  "tasks": [
+    {"id": "short-kebab-id", "desc": "what to build, boundaries, files/modules concerned",
+     "done_when": "observable standard the reviewer will apply", "depends": ["other-id"]}
+  ]
+}"""
+
+REVIEW_SCHEMA = """{
+  "verdict": "approve" | "reject",
+  "summary": "overall judgment against 'done when' and the spec",
+  "findings": [
+    {"severity": "major" | "minor", "file": "path:line", "issue": "what is wrong and the harm",
+     "fix": "what you expect"}
+  ]
+}
+A reject needs at least one non-minor finding. Minor findings never block."""
+
+
+def _feedback(task: dict) -> str:
+    if not task["feedback"]:
+        return ""
+    parts = ["## Previous feedback (most recent last) — address every point or argue why not"]
+    for fb in task["feedback"]:
+        parts.append(f"### Attempt {fb['attempt']} — from {fb['by']}\n{fb['reason']}")
+    return "\n\n".join(parts)
+
+
+def _header(cfg: Config, role: Role, task: dict) -> str:
+    deps = ", ".join(task["depends"]) or "none"
+    return "\n\n".join([
+        "# CONTRACT\n\n" + cfg.contract_text(cfg.core_contract),
+        f"# ROLE ANNEX ({role.name})\n\n" + cfg.contract_text(role.contract),
+        "# YOUR TASK",
+        f"- Task id: {task['id']} (kind: {task['kind']}, attempt {task['attempt']}/{cfg.max_attempts})\n"
+        f"- Goal spec: `{task['spec']}` (path relative to the current directory — read it)\n"
+        f"- Dependencies already merged into this branch: {deps}",
+        f"## Description\n{task['desc']}",
+        f"## Done when\n{task['done_when']}",
+    ])
+
+
+def doer_prompt(cfg: Config, role: Role, task: dict, result_path: str) -> str:
+    schema = DOER_PLAN_SCHEMA if task["kind"] == "plan" else DOER_CODE_SCHEMA
+    checks = f"\n- After you stop, the supervisor runs `{cfg.checks}`; failure sends the task back to you." \
+        if cfg.checks and task["kind"] == "code" else ""
+    finish = (
+        "# HOW TO FINISH\n"
+        "- The current directory is your git worktree. Work only here.\n"
+        "- Do NOT commit or change branches: the supervisor commits your changes when you stop." + checks + "\n"
+        f"- Before you stop, write ONLY this JSON object to `{result_path}`:\n\n```json\n{schema}\n```\n"
+        "- Without a valid result file your attempt counts as failed."
+    )
+    return "\n\n".join(p for p in [_header(cfg, role, task), _feedback(task), finish] if p)
+
+
+def review_prompt(cfg: Config, role: Role, task: dict, result_path: str, stat: str, diff: str) -> str:
+    if len(diff) > cfg.review_diff_limit:
+        diff = diff[: cfg.review_diff_limit] + "\n[... diff truncated: read the files directly ...]"
+    sections = [
+        _header(cfg, role, task),
+        f"## Doer's summary (claims to verify, not evidence)\n{task['summary'] or '(none)'}",
+    ]
+    if task["kind"] == "plan":
+        sections.append("## Proposed task list\n```json\n" + json.dumps(task["output"], indent=2, ensure_ascii=False) + "\n```")
+    sections.append(f"## Changes since the integration branch\n```\n{stat or '(no file change)'}\n```\n\n```diff\n{diff}\n```")
+    sections.append(_feedback(task))
+    sections.append(
+        "# HOW TO FINISH\n"
+        "- The current directory contains the submitted work. You may read files and run tests.\n"
+        "- Do NOT modify any file: changes are discarded and your verdict ignored.\n"
+        f"- Before you stop, write ONLY this JSON object to `{result_path}`:\n\n```json\n{REVIEW_SCHEMA}\n```"
+    )
+    return "\n\n".join(s for s in sections if s)

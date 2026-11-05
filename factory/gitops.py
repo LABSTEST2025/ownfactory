@@ -1,0 +1,109 @@
+"""Git operations owned by the supervisor: worktrees, commits, diffs, merges."""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+# Supervisor commits and merges are attributed to the factory, not to the human.
+IDENTITY = ["-c", "user.name=Software Factory", "-c", "user.email=factory@localhost"]
+
+
+class GitError(Exception):
+    pass
+
+
+def git(cwd: Path, *args: str, check: bool = True, identity: bool = False) -> subprocess.CompletedProcess:
+    cmd = ["git", *(IDENTITY if identity else []), *args]
+    p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+    if check and p.returncode != 0:
+        raise GitError(f"git {' '.join(args)} : {(p.stderr or p.stdout).strip()}")
+    return p
+
+
+def toplevel(cwd: Path) -> Path:
+    return Path(git(cwd, "rev-parse", "--show-toplevel").stdout.strip())
+
+
+def has_head(root: Path) -> bool:
+    return git(root, "rev-parse", "--verify", "--quiet", "HEAD", check=False).returncode == 0
+
+
+def branch_exists(root: Path, branch: str) -> bool:
+    return git(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", check=False).returncode == 0
+
+
+def is_committed(root: Path, rel: str) -> bool:
+    """True if `rel` is tracked and has no uncommitted change."""
+    if git(root, "ls-files", "--error-unmatch", "--", rel, check=False).returncode != 0:
+        return False
+    return git(root, "status", "--porcelain", "--", rel).stdout.strip() == ""
+
+
+def add_excludes(root: Path, patterns: list[str]) -> None:
+    common = Path(git(root, "rev-parse", "--git-common-dir").stdout.strip())
+    if not common.is_absolute():
+        common = root / common
+    exclude = common / "info" / "exclude"
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    existing = exclude.read_text().splitlines() if exclude.exists() else []
+    missing = [p for p in patterns if p not in existing]
+    if missing:
+        with open(exclude, "a") as fh:
+            if existing and existing[-1] != "":
+                fh.write("\n")
+            fh.write("\n".join(missing) + "\n")
+
+
+def ensure_worktree(root: Path, path: Path, branch: str, base: str) -> bool:
+    """Create the worktree (and its branch from `base`) if missing. True if created."""
+    if path.exists():
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if branch_exists(root, branch):
+        git(root, "worktree", "add", str(path), branch)
+    else:
+        git(root, "worktree", "add", "-b", branch, str(path), base)
+    return True
+
+
+def sync_with(wt: Path, base: str) -> bool:
+    """Merge `base` into the worktree's branch. On conflict, abort and return False."""
+    p = git(wt, "merge", "--no-edit", base, check=False, identity=True)
+    if p.returncode != 0:
+        git(wt, "merge", "--abort", check=False)
+        return False
+    return True
+
+
+def commit_all(wt: Path, message: str) -> bool:
+    git(wt, "add", "-A")
+    if git(wt, "diff", "--cached", "--quiet", check=False).returncode == 0:
+        return False
+    git(wt, "commit", "--no-verify", "-m", message, identity=True)
+    return True
+
+
+def is_clean(wt: Path) -> bool:
+    return git(wt, "status", "--porcelain").stdout.strip() == ""
+
+
+def discard_changes(wt: Path) -> None:
+    git(wt, "reset", "--hard")
+    git(wt, "clean", "-fd")
+
+
+def diff_since(wt: Path, base: str) -> tuple[str, str]:
+    """(stat, full diff) of the worktree branch since it forked from `base`."""
+    stat = git(wt, "diff", "--stat", f"{base}...HEAD").stdout
+    diff = git(wt, "diff", f"{base}...HEAD").stdout
+    return stat, diff
+
+
+def merge_branch(integration_wt: Path, branch: str, message: str) -> tuple[bool, str]:
+    """Merge `branch` into the integration worktree. Returns (ok, commit sha or error)."""
+    p = git(integration_wt, "merge", "--no-ff", "--no-edit", "-m", message, branch, check=False, identity=True)
+    if p.returncode != 0:
+        git(integration_wt, "merge", "--abort", check=False)
+        return False, (p.stdout + p.stderr).strip()
+    return True, git(integration_wt, "rev-parse", "HEAD").stdout.strip()

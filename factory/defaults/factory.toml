@@ -1,0 +1,54 @@
+# Configuration de la software factory.
+# `factory init` copie ce fichier et les contrats dans .factory/ et les FIGE :
+# un run garde la même configuration même si celle-ci change ensuite.
+
+[factory]
+integration_branch = "factory/integration"
+core_contract = "contracts/CORE.md"
+max_attempts = 3            # tentatives d'un doer (et revues invalides) avant BLOCKED : circuit breaker
+lease_minutes = 120         # une tâche réclamée depuis plus longtemps est rendue (agent crashé)
+checks = ""                 # plancher mécanique avant revue des tâches code, ex. "make test"
+post_worktree = ""          # préparation de chaque worktree neuf, ex. "uv sync" ou "npm ci"
+review_diff_limit = 60000   # taille max (caractères) du diff injecté dans le prompt du reviewer
+
+[transitions]
+# "manual" : après approbation du plan, un humain lance `factory proceed <plan-id>`.
+# "auto"   : les tâches code sont créées dès que le plan est mergé.
+plan_to_code = "manual"
+
+# Commandes des CLI d'agents. Le prompt est envoyé sur stdin, le répertoire courant
+# est le worktree de la tâche. Vérifiez les options selon votre version de CLI.
+[providers.claude]
+command = ["claude", "-p", "--permission-mode", "auto"]
+
+[providers.codex]
+command = ["codex", "exec", "--sandbox", "workspace-write", "-"]
+
+# kind     : "doer" (produit) ou "reviewer" (juge)
+# works_on : types de tâches traités ("plan", "code")
+[roles.planner]
+kind = "doer"
+works_on = ["plan"]
+provider = "claude"
+contract = "contracts/planner.md"
+timeout_minutes = 60
+
+[roles.coder]
+kind = "doer"
+works_on = ["code"]
+provider = "claude"
+contract = "contracts/coder.md"
+timeout_minutes = 90
+
+[roles.reviewer]
+kind = "reviewer"
+works_on = ["plan", "code"]
+provider = "claude"          # mettre "codex" pour un relecteur d'un autre fournisseur que le doer
+contract = "contracts/reviewer.md"
+timeout_minutes = 45
+
+# Nombre de superviseurs lancés par `factory up`, par rôle.
+[pool]
+planner = 1
+coder = 2
+reviewer = 1

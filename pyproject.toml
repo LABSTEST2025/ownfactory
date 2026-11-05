@@ -1,0 +1,20 @@
+[project]
+name = "software-factory"
+version = "0.1.0"
+description = "Software factory multi-agents minimale : planner, coders, reviewer, superviseurs déterministes"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+factory = "factory.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["factory*"]
+
+[tool.setuptools.package-data]
+factory = ["defaults/*.toml", "defaults/*.md", "defaults/contracts/*.md"]

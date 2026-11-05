@@ -1,0 +1,116 @@
+"""Full run on a throwaway git repo with a fake agent CLI (no LLM involved)."""
+
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from factory import config, project, tasks
+from factory.layout import Layout
+from factory.state import Blackboard
+from factory.supervisor import Supervisor
+
+FAKE = Path(__file__).parent / "fake_agent.py"
+
+
+def sh(cwd, *args):
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=cwd, check=True, capture_output=True)
+
+
+class EndToEndTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.repo = self.tmp / "repo"
+        self.repo.mkdir()
+        sh(self.repo, "init", "-q", "-b", "main")
+        (self.repo / "goal.md").write_text("# Goal\nCreate two files.\n")
+        sh(self.repo, "add", ".")
+        sh(self.repo, "commit", "-qm", "goal")
+        # Config: defaults with the fake agent as the only provider.
+        cfg_dir = self.tmp / "cfg"
+        shutil.copytree(config.DEFAULTS_DIR, cfg_dir)
+        text = (cfg_dir / "factory.toml").read_text()
+        text = text.replace('checks = ""', 'checks = "ls *.txt"')
+        text = text.replace('provider = "claude"', 'provider = "fake"')
+        text += f'\n[providers.fake]\ncommand = ["{sys.executable}", "{FAKE}"]\n'
+        (cfg_dir / "factory.toml").write_text(text)
+        self.cfg_path = cfg_dir / "factory.toml"
+        self.quiet = mock.patch("builtins.print")
+        self.quiet.start()
+
+    def tearDown(self):
+        self.quiet.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def sup(self, role):
+        return Supervisor(self.repo, role, f"{role}-1", log=lambda m: None)
+
+    def state(self):
+        return Blackboard(Layout(self.repo).state).read()
+
+    def status(self, tid):
+        return tasks.get(self.state(), tid)["status"]
+
+    def test_full_pipeline_with_rejection_and_human_gate(self):
+        project.init(self.repo, "goal.md", self.cfg_path)
+        planner, coder, reviewer = self.sup("planner"), self.sup("coder"), self.sup("reviewer")
+
+        self.assertTrue(planner.run_once())
+        self.assertEqual(self.status("P1"), tasks.TO_REVIEW)
+        self.assertTrue(reviewer.run_once())
+        self.assertEqual(self.status("P1"), tasks.MERGED)
+        self.assertFalse(coder.run_once())          # manual gate: no code task yet
+        self.assertEqual([t["id"] for t in tasks.pending_gates(self.state())], ["P1"])
+
+        self.assertEqual(project.proceed(self.repo, "P1"), ["P1-a", "P1-b"])
+        self.assertTrue(coder.run_once())           # P1-a
+        self.assertFalse(coder.run_once())          # P1-b waits for P1-a
+        self.assertTrue(reviewer.run_once())        # first attempt rejected
+        a = tasks.get(self.state(), "P1-a")
+        self.assertEqual((a["status"], a["attempt"]), (tasks.TODO, 1))
+        self.assertIn("content incomplete", a["feedback"][-1]["reason"])
+
+        self.assertTrue(coder.run_once())           # P1-a attempt 2
+        self.assertTrue(reviewer.run_once())
+        self.assertEqual(self.status("P1-a"), tasks.MERGED)
+        self.assertTrue(coder.run_once())           # P1-b
+        self.assertTrue(reviewer.run_once())
+        self.assertTrue(tasks.goal_complete(self.state()))
+
+        integ = Layout(self.repo).integration_wt
+        self.assertEqual((integ / "P1-a.txt").read_text(), "P1-a attempt 2\n")
+        self.assertTrue((integ / "P1-b.txt").exists())
+        self.assertFalse((integ / ".factory-result.json").exists())
+
+    def test_reviewer_rejecting_forever_blocks_the_task(self):
+        project.init(self.repo, "goal.md", self.cfg_path)
+        with mock.patch.dict(os.environ, {"FAKE_ALWAYS_REJECT": "1"}):
+            planner, reviewer = self.sup("planner"), self.sup("reviewer")
+            for _ in range(3):
+                planner.run_once()
+                reviewer.run_once()
+        self.assertEqual(self.status("P1"), tasks.BLOCKED)
+        project.unblock(self.repo, "P1", "clarified the spec")
+        self.assertEqual(self.status("P1"), tasks.TODO)
+
+    def test_reviewer_tampering_is_discarded_and_verdict_ignored(self):
+        project.init(self.repo, "goal.md", self.cfg_path)
+        self.sup("planner").run_once()
+        with mock.patch.dict(os.environ, {"FAKE_TAMPER": "1"}):
+            self.sup("reviewer").run_once()
+        p1 = tasks.get(self.state(), "P1")
+        self.assertEqual((p1["status"], p1["review_failures"]), (tasks.TO_REVIEW, 1))
+        self.assertFalse((Layout(self.repo).task_wt("P1") / "tampered.txt").exists())
+
+    def test_init_refuses_uncommitted_goal(self):
+        (self.repo / "other.md").write_text("x")
+        with self.assertRaises(project.ProjectError):
+            project.init(self.repo, "other.md", self.cfg_path)
+
+
+if __name__ == "__main__":
+    unittest.main()
