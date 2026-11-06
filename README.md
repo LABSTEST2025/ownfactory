@@ -30,9 +30,25 @@ factory status                   # suivi
 factory proceed P1               # barrière humaine : lancer le code après approbation du plan
 factory unblock <tâche> --note "…"  # remettre une tâche BLOCKED en TODO
 factory errors [-v] [--family projet|agent|environnement|factory] [--task …]  # incidents à corriger
+factory clean [--integration] [--force]   # fin de run : worktrees, branches, archive
 ```
 
-Le résultat est mergé dans la branche `factory/integration` ; à vous de la relire et de la merger.
+### Fin de run
+
+Le résultat est mergé dans la branche `factory/integration`, déjà ouverte dans le worktree
+`.factory/worktrees/_integration` : git refuse donc de la `checkout` ailleurs, ce n'est pas
+nécessaire. Depuis votre branche :
+
+```bash
+git diff HEAD...factory/integration     # relire
+git merge factory/integration           # intégrer
+factory clean --integration             # ranger
+```
+
+`factory clean` supprime les worktrees et les branches `factory/task/*`, archive l'état, les logs
+et les erreurs dans `.factory-runs/<date>/` (ignoré par git), et libère le projet pour un nouvel
+`init`. Il refuse un run non terminé (sauf `--force`, qui signale le travail non mergé abandonné).
+`--integration` supprime aussi la branche d'intégration, seulement si elle est déjà mergée.
 
 ### Erreurs
 

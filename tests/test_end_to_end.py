@@ -203,6 +203,62 @@ class EndToEndTest(unittest.TestCase):
         self.assertNotIn("timeout", text)
         self.assertIn("2 erreur(s) enregistrée(s)", status)
 
+    def branches(self):
+        out = subprocess.run(["git", "branch", "--format=%(refname:short)"], cwd=self.repo,
+                             capture_output=True, text=True, check=True).stdout
+        return sorted(out.split())
+
+    def run_to_completion(self):
+        project.init(self.repo, "goal.md", self.cfg_path)
+        planner, coder, reviewer = self.sup("planner"), self.sup("coder"), self.sup("reviewer")
+        planner.run_once()
+        reviewer.run_once()
+        project.proceed(self.repo, "P1")
+        for _ in range(10):
+            if tasks.goal_complete(self.state()):
+                return
+            reviewer.run_once() or coder.run_once()
+        self.fail("run not complete")
+
+    def test_clean_after_merge_archives_and_allows_new_run(self):
+        self.run_to_completion()
+        self.assertIn("factory clean", project.status_text(self.repo))
+        with self.assertRaises(project.ProjectError):               # integration not merged yet
+            project.clean(self.repo, integration=True)
+        self.assertTrue(Layout(self.repo).dir.exists())             # refused before touching anything
+        sh(self.repo, "merge", "--ff-only", "factory/integration")
+        report = project.clean(self.repo, integration=True)
+        self.assertEqual(self.branches(), ["main"])
+        self.assertFalse(Layout(self.repo).dir.exists())
+        [archive] = (self.repo / ".factory-runs").iterdir()
+        self.assertTrue((archive / "state.json").is_file())
+        self.assertTrue(any((archive / "logs").iterdir()))
+        self.assertIn("worktree supprimé : _integration", report)
+        out = subprocess.run(["git", "worktree", "list"], cwd=self.repo, capture_output=True, text=True).stdout
+        self.assertEqual(len(out.strip().splitlines()), 1)
+        self.assertEqual(subprocess.run(["git", "status", "--porcelain"], cwd=self.repo,
+                                        capture_output=True, text=True).stdout, "")   # archive is git-ignored
+        project.init(self.repo, "goal.md", self.cfg_path)          # a new run can start
+
+    def test_clean_keeps_integration_branch_by_default(self):
+        self.run_to_completion()
+        project.clean(self.repo)
+        self.assertEqual(self.branches(), ["factory/integration", "main"])
+
+    def test_clean_refuses_unfinished_run_unless_forced(self):
+        project.init(self.repo, "goal.md", self.cfg_path)
+        self.sup("planner").run_once()
+        self.sup("reviewer").run_once()
+        project.proceed(self.repo, "P1")
+        self.sup("coder").run_once()                                # P1-a has unmerged work
+        with self.assertRaises(project.ProjectError) as cm:
+            project.clean(self.repo)
+        self.assertIn("P1-a (TO_REVIEW)", str(cm.exception))
+        report = project.clean(self.repo, force=True)
+        self.assertIn("branche supprimée : factory/task/P1-a  ⚠ travail non mergé abandonné", report)
+        self.assertIn("branche supprimée : factory/task/P1", report)   # merged plan: no warning
+        self.assertEqual(self.branches(), ["factory/integration", "main"])
+
     def test_init_refuses_uncommitted_goal(self):
         (self.repo / "other.md").write_text("x")
         with self.assertRaises(project.ProjectError):

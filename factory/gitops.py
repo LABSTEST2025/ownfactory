@@ -55,6 +55,25 @@ def add_excludes(root: Path, patterns: list[str]) -> None:
             fh.write("\n".join(missing) + "\n")
 
 
+def worktrees_under(root: Path, parent: Path) -> list[Path]:
+    """Registered worktrees located inside `parent`."""
+    out = []
+    for line in git(root, "worktree", "list", "--porcelain").stdout.splitlines():
+        if line.startswith("worktree "):
+            p = Path(line[len("worktree "):])
+            if p.resolve().is_relative_to(parent.resolve()):
+                out.append(p)
+    return out
+
+
+def remove_worktree(root: Path, path: Path) -> None:
+    git(root, "worktree", "remove", "--force", str(path))
+
+
+def is_ancestor(root: Path, commit: str, of: str) -> bool:
+    return git(root, "merge-base", "--is-ancestor", commit, of, check=False).returncode == 0
+
+
 def ensure_worktree(root: Path, path: Path, branch: str, base: str) -> bool:
     """Create the worktree (and its branch from `base`) if missing. True if created."""
     if path.exists():

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import os
+import shutil
+import time
 from pathlib import Path
 
 from factory import config, errors, gitops, results, tasks
-from factory.layout import DIRNAME, Layout
+from factory.layout import ARCHIVE_DIRNAME, DIRNAME, Layout
 from factory.state import Blackboard
 
 INITIAL_PLAN_ID = "P1"
@@ -38,7 +40,7 @@ def init(root: Path, goal: str, config_path: Path | None = None) -> Layout:
 
     config.load(config_path or config.DEFAULT_CONFIG)  # validate before touching anything
     cfg = config.freeze(config_path or config.DEFAULT_CONFIG, lay.dir)
-    gitops.add_excludes(root, [f"{DIRNAME}/", results.RESULT_FILE])
+    gitops.add_excludes(root, [f"{DIRNAME}/", f"{ARCHIVE_DIRNAME}/", results.RESULT_FILE])
     if not gitops.branch_exists(root, cfg.integration_branch):
         gitops.git(root, "branch", cfg.integration_branch, "HEAD")
     gitops.ensure_worktree(root, lay.integration_wt, cfg.integration_branch, base=cfg.integration_branch)
@@ -75,6 +77,59 @@ def unblock(root: Path, task_id: str, note: str) -> None:
         tasks.move(s, t, tasks.TODO, "human", note[:200])
 
 
+ARCHIVED = ("state.json", "config.toml", "contracts", "logs", "errors")
+
+
+def clean(root: Path, integration: bool = False, force: bool = False) -> list[str]:
+    """End of run: remove worktrees and task branches, archive .factory/ so a new `init` can start.
+
+    Refuses an unfinished run (or one with claimed tasks) unless `force`. The integration branch
+    is only deleted on request and only once merged into the current branch, whatever `force` says.
+    """
+    require_human()
+    lay = Layout(root)
+    if not lay.state.exists():
+        raise ProjectError(f"aucun run à nettoyer ({lay.state} absent)")
+    cfg = config.load(lay.config)
+    s = Blackboard(lay.state).read()
+    if not force:
+        if not tasks.goal_complete(s):
+            pending = [f"{t['id']} ({t['status']})" for t in s["tasks"] if t["status"] != tasks.MERGED]
+            raise ProjectError("objectif non terminé : " + ", ".join(pending)
+                               + " — utilisez --force pour abandonner le run (le travail non mergé est perdu)")
+        # (a complete goal has no claimed task, so no supervisor can still be working)
+    integ = cfg.integration_branch
+    if integration and gitops.branch_exists(root, integ) and not gitops.is_ancestor(root, integ, "HEAD"):
+        raise ProjectError(f"{integ} n'est pas mergée dans la branche courante : "
+                           f"`git merge {integ}` d'abord (ou supprimez-la vous-même)")
+
+    report = []
+    for wt in gitops.worktrees_under(root, lay.worktrees):
+        gitops.remove_worktree(root, wt)
+        report.append(f"worktree supprimé : {wt.name}")
+    gitops.git(root, "worktree", "prune")
+    for t in s["tasks"]:
+        branch = lay.task_branch(t["id"])
+        if not gitops.branch_exists(root, branch):
+            continue
+        lost = t["status"] != tasks.MERGED and not gitops.is_ancestor(root, branch, integ)
+        gitops.git(root, "branch", "-D", branch)
+        report.append(f"branche supprimée : {branch}" + ("  ⚠ travail non mergé abandonné" if lost else ""))
+    if integration and gitops.branch_exists(root, integ):
+        gitops.git(root, "branch", "-d", integ)
+        report.append(f"branche supprimée : {integ}")
+
+    archive = root / ARCHIVE_DIRNAME / time.strftime("%Y%m%d-%H%M%S")
+    archive.mkdir(parents=True)
+    for name in ARCHIVED:
+        if (lay.dir / name).exists():
+            shutil.move(str(lay.dir / name), archive / name)
+    shutil.rmtree(lay.dir)
+    gitops.add_excludes(root, [f"{ARCHIVE_DIRNAME}/"])
+    report.append(f"run archivé dans {archive.relative_to(root)} (état, logs, erreurs, config)")
+    return report
+
+
 def status_text(root: Path) -> str:
     s = Blackboard(Layout(root).state).read()
     lines = [f"Objectif : {s['goal']['spec']}", ""]
@@ -95,5 +150,9 @@ def status_text(root: Path) -> str:
     if n:
         lines.append(f"\n⚠ {n} erreur(s) enregistrée(s) dans .factory/errors/ : `factory errors`")
     if tasks.goal_complete(s):
-        lines.append("\n✓ Objectif terminé : tout est mergé dans la branche d'intégration.")
+        integ = config.load(Layout(root).config).integration_branch
+        lines.append("\n✓ Objectif terminé : tout est mergé dans la branche d'intégration.\n"
+                     f"  relire  : git diff HEAD...{integ}   (code déplié dans .factory/worktrees/_integration)\n"
+                     f"  merger  : git merge {integ}\n"
+                     "  ranger  : factory clean --integration   (worktrees, branches, archive du run)")
     return "\n".join(lines)

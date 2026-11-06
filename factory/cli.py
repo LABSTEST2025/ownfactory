@@ -1,4 +1,4 @@
-"""Command line: `factory init|status|agent|up|proceed|unblock|validate`."""
+"""Command line: `factory init|status|errors|agent|up|proceed|unblock|clean|validate`."""
 
 from __future__ import annotations
 
@@ -106,6 +106,12 @@ def cmd_unblock(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_clean(a: argparse.Namespace) -> int:
+    for line in project.clean(_root(a.root), integration=a.integration, force=a.force):
+        print(line)
+    return 0
+
+
 def cmd_validate(a: argparse.Namespace) -> int:
     path = Path(a.config) if a.config else config.DEFAULT_CONFIG
     cfg = config.load(path)
@@ -154,6 +160,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("task_id")
     s.add_argument("--note", required=True)
     s.set_defaults(fn=cmd_unblock)
+
+    s = sub.add_parser("clean", help="fin de run : supprimer worktrees et branches, archiver .factory/")
+    s.add_argument("--integration", action="store_true",
+                   help="supprimer aussi la branche d'intégration (seulement si mergée dans la branche courante)")
+    s.add_argument("--force", action="store_true", help="nettoyer un run non terminé (le travail non mergé est perdu)")
+    s.set_defaults(fn=cmd_clean)
 
     s = sub.add_parser("validate", help="valider un fichier de configuration")
     s.add_argument("--config")

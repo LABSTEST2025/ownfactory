@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 DIRNAME = ".factory"
+ARCHIVE_DIRNAME = ".factory-runs"   # finished runs moved here by `factory clean`
 
 
 @dataclass(frozen=True)
