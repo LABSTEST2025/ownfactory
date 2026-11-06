@@ -29,9 +29,26 @@ factory up                       # lance les superviseurs du [pool] (ou `factory
 factory status                   # suivi
 factory proceed P1               # barrière humaine : lancer le code après approbation du plan
 factory unblock <tâche> --note "…"  # remettre une tâche BLOCKED en TODO
+factory errors [-v] [--family projet|agent|environnement|factory] [--task …]  # incidents à corriger
 ```
 
 Le résultat est mergé dans la branche `factory/integration` ; à vous de la relire et de la merger.
+
+### Erreurs
+
+Chaque incident est enregistré dans `.factory/errors/` (un JSON par incident) avec son type,
+sa **famille** et où chercher la correction :
+
+| Famille | Types | On corrige… |
+|---|---|---|
+| `projet` | `checks_failed`, `agent_blocked`, `merge_conflict` | la spec, le plan ou le code (`factory unblock --note`) |
+| `agent` | `timeout`, `invalid_result`, `invalid_review` | la taille des tâches ou les contrats, si ça se répète |
+| `environnement` | `environment`, `provider_unavailable` | la machine ou la config (`post_worktree`, `[providers]`) |
+| `factory` | `supervisor_crash` | le code de la factory (traceback incluse) |
+
+Les rejets du reviewer ne sont pas des erreurs : ils restent dans le `feedback` de la tâche.
+Un plantage du superviseur ne l'arrête pas : l'incident est enregistré et la tâche rendue.
+Le log complet de chaque appel d'agent est dans `.factory/logs/`.
 
 ## Fonctionnement
 

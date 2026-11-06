@@ -33,6 +33,10 @@ class Layout:
         return self.dir / "logs"
 
     @property
+    def errors(self) -> Path:
+        return self.dir / "errors"
+
+    @property
     def worktrees(self) -> Path:
         return self.dir / "worktrees"
 

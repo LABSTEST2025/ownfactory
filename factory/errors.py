@@ -1,0 +1,66 @@
+"""Incident log: one JSON file per error in .factory/errors/, so failures can be found and fixed.
+
+Reviewer rejections are not errors (they are the normal loop) and are not recorded here;
+they stay in each task's `feedback`.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import time
+from pathlib import Path
+
+# kind -> (family, where to look for the fix)
+KINDS: dict[str, tuple[str, str]] = {
+    "checks_failed": ("projet", "le code produit ou les checks : lire la sortie, préciser la tâche via `unblock` si ça se répète"),
+    "agent_blocked": ("projet", "la spec ou la tâche : répondre aux questions de l'agent via `factory unblock --note`"),
+    "merge_conflict": ("projet", "le découpage du plan (tâches indépendantes sur les mêmes fichiers) : résoudre puis `unblock`"),
+    "timeout": ("agent", "tâche trop grosse ou agent bloqué : voir le log, découper ou augmenter timeout_minutes"),
+    "invalid_result": ("agent", "l'agent n'a pas écrit un résultat valide : voir le log ; si ça se répète, revoir le contrat ou prompts.py"),
+    "invalid_review": ("agent", "le reviewer n'a pas rendu de verdict exploitable : voir le log ; si ça se répète, revoir contrat/factory"),
+    "environment": ("environnement", "git, post_worktree ou worktree manquant : corriger la machine ou la config"),
+    "provider_unavailable": ("environnement", "la CLI de l'agent est introuvable : installer ou corriger [providers]"),
+    "supervisor_crash": ("factory", "bug de la factory : voir la traceback"),
+}
+
+
+def record(errors_dir: Path, kind: str, *, task_id: str | None, attempt: int | None, agent_id: str,
+           message: str, log: Path | None = None, traceback: str | None = None) -> Path:
+    if kind not in KINDS:
+        raise ValueError(f"type d'erreur inconnu : {kind}")
+    family, fix = KINDS[kind]
+    entry = {
+        "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "kind": kind,
+        "family": family,
+        "task": task_id,
+        "attempt": attempt,
+        "agent": agent_id,
+        "message": message,
+        "log": str(log) if log else None,
+        "traceback": traceback,
+        "where_to_fix": fix,
+    }
+    errors_dir.mkdir(parents=True, exist_ok=True)
+    name = f"{time.strftime('%Y%m%dT%H%M%S')}-{time.time_ns() % 10**9:09d}-{task_id or 'none'}-{kind}.json"
+    fd, tmp = tempfile.mkstemp(dir=errors_dir, prefix=".tmp-", suffix=".json")
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(entry, fh, indent=2, ensure_ascii=False)
+    path = errors_dir / name
+    os.replace(tmp, path)
+    return path
+
+
+def load_all(errors_dir: Path) -> list[dict]:
+    """Every recorded incident, oldest first. Unreadable files are reported, not skipped silently."""
+    out = []
+    for p in sorted(errors_dir.glob("*.json")) if errors_dir.is_dir() else []:
+        try:
+            entry = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as e:
+            entry = {"kind": "?", "family": "?", "task": None, "message": f"fichier illisible : {e}"}
+        entry["file"] = str(p)
+        out.append(entry)
+    return out

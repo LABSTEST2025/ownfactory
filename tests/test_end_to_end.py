@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from factory import config, project, tasks
+from factory import cli, config, errors, gitops, project, tasks
 from factory.layout import Layout
 from factory.state import Blackboard
 from factory.supervisor import Supervisor
@@ -55,6 +55,9 @@ class EndToEndTest(unittest.TestCase):
     def status(self, tid):
         return tasks.get(self.state(), tid)["status"]
 
+    def errors(self, **match):
+        return [e for e in errors.load_all(Layout(self.repo).errors) if all(e.get(k) == v for k, v in match.items())]
+
     def test_full_pipeline_with_rejection_and_human_gate(self):
         project.init(self.repo, "goal.md", self.cfg_path)
         planner, coder, reviewer = self.sup("planner"), self.sup("coder"), self.sup("reviewer")
@@ -86,6 +89,7 @@ class EndToEndTest(unittest.TestCase):
         self.assertTrue((integ / "P1-b.txt").exists())
         self.assertFalse((integ / ".factory-result.json").exists())
         self.assertFalse((integ / "build").exists())   # checks artefacts never committed
+        self.assertEqual(self.errors(), [])              # a reviewer rejection is not an error
 
     def test_reviewer_rejecting_forever_blocks_the_task(self):
         project.init(self.repo, "goal.md", self.cfg_path)
@@ -124,6 +128,7 @@ class EndToEndTest(unittest.TestCase):
         p1 = tasks.get(self.state(), "P1")
         self.assertEqual(p1["status"], tasks.BLOCKED)
         self.assertIn("revue invalide 3 fois", p1["feedback"][-1]["reason"])
+        self.assertEqual(len(self.errors(kind="invalid_review", task="P1")), 3)
 
     def test_task_checks_replace_global_checks(self):
         cfg = self.cfg_path.read_text().replace('checks = "ls *.txt && mkdir -p build && touch build/out"',
@@ -147,6 +152,56 @@ class EndToEndTest(unittest.TestCase):
         b = tasks.get(self.state(), "P1-b")
         self.assertEqual(b["status"], tasks.TODO)
         self.assertIn("test -f never-there", b["feedback"][-1]["reason"])
+        [err] = self.errors(kind="checks_failed")
+        self.assertEqual((err["task"], err["family"], err["attempt"]), ("P1-b", "projet", 1))
+        self.assertTrue(Path(err["log"]).is_file())       # points to the agent's log
+
+    def test_supervisor_crash_is_recorded_and_task_handed_back(self):
+        project.init(self.repo, "goal.md", self.cfg_path)
+        self.sup("planner").run_once()
+        reviewer = self.sup("reviewer")
+        with mock.patch.object(gitops, "diff_since", side_effect=RuntimeError("boom")):
+            self.assertTrue(reviewer.run_once())
+        self.assertTrue(reviewer.crashed)
+        p1 = tasks.get(self.state(), "P1")
+        self.assertEqual((p1["status"], p1["review_failures"]), (tasks.TO_REVIEW, 1))
+        [err] = self.errors(kind="supervisor_crash")
+        self.assertEqual((err["task"], err["family"]), ("P1", "factory"))
+        self.assertIn("RuntimeError: boom", err["traceback"])
+        self.assertTrue(reviewer.run_once())              # next round works normally
+        self.assertEqual(self.status("P1"), tasks.MERGED)
+
+    def test_crash_with_no_task_held_does_not_spin(self):
+        project.init(self.repo, "goal.md", self.cfg_path)
+        sup = self.sup("planner")
+        with mock.patch.object(tasks, "release_expired", side_effect=ValueError("state")):
+            self.assertFalse(sup.run_once())              # caller will sleep
+        self.assertTrue(sup.crashed)
+        self.assertEqual(self.status("P1"), tasks.TODO)
+        self.assertEqual(len(self.errors(kind="supervisor_crash")), 1)
+
+    def test_missing_agent_cli_is_recorded(self):
+        self.cfg_path.write_text(self.cfg_path.read_text().replace(f'command = ["{sys.executable}", "{FAKE}"]',
+                                                                  'command = ["no-such-agent-cli"]'))
+        project.init(self.repo, "goal.md", self.cfg_path)
+        with self.assertRaises(SystemExit):
+            self.sup("planner").run_once()
+        self.assertEqual(self.status("P1"), tasks.TODO)
+        [err] = self.errors(kind="provider_unavailable")
+        self.assertEqual(err["family"], "environnement")
+
+    def test_errors_command_filters(self):
+        project.init(self.repo, "goal.md", self.cfg_path)
+        errors.record(Layout(self.repo).errors, "timeout", task_id="P1", attempt=1, agent_id="x", message="slow")
+        errors.record(Layout(self.repo).errors, "checks_failed", task_id="P1-a", attempt=1, agent_id="x", message="red")
+        out = []
+        with mock.patch("builtins.print", side_effect=lambda *a, **k: out.append(" ".join(map(str, a)))):
+            self.assertEqual(cli.main(["--root", str(self.repo), "errors", "--family", "projet"]), 0)
+            status = project.status_text(self.repo)
+        text = "\n".join(out)
+        self.assertIn("checks_failed", text)
+        self.assertNotIn("timeout", text)
+        self.assertIn("2 erreur(s) enregistrée(s)", status)
 
     def test_init_refuses_uncommitted_goal(self):
         (self.repo / "other.md").write_text("x")

@@ -9,7 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from factory import config, gitops, project, tasks
+from factory import config, errors, gitops, project, tasks
 from factory.layout import Layout
 from factory.state import Blackboard
 from factory.supervisor import Supervisor
@@ -40,7 +40,8 @@ def cmd_status(a: argparse.Namespace) -> int:
 def cmd_agent(a: argparse.Namespace) -> int:
     sup = Supervisor(_root(a.root), a.role, a.id or f"{a.role}-1")
     if a.once:
-        return 0 if sup.run_once() else 3
+        did = sup.run_once()
+        return 4 if sup.crashed else (0 if did else 3)
     sup.run_forever(poll_s=a.poll)
     return 0
 
@@ -65,6 +66,32 @@ def cmd_up(a: argparse.Namespace) -> int:
             p.wait()
         return 130
     return max(codes, default=0)
+
+
+def cmd_errors(a: argparse.Namespace) -> int:
+    entries = errors.load_all(Layout(_root(a.root)).errors)
+    entries = [e for e in entries if (not a.task or e.get("task") == a.task)
+               and (not a.kind or e.get("kind") == a.kind) and (not a.family or e.get("family") == a.family)]
+    entries = entries[-a.last:] if a.last else entries
+    if a.json:
+        print(json.dumps(entries, indent=2, ensure_ascii=False))
+        return 0
+    if not entries:
+        print("Aucune erreur enregistrée.")
+        return 0
+    for e in entries:
+        lines = [l for l in (e.get("message") or "").splitlines() if l.strip()] or [""]
+        # check output ends with the verdict (e.g. "FAILED (failures=1)"); other messages lead with it
+        headline = lines[-1] if e.get("kind") == "checks_failed" else lines[0]
+        print(f"{e.get('at', '?')}  {e.get('family', '?'):<13} {e.get('kind', '?'):<20} {e.get('task') or '-':<16} {headline.strip()[:90]}")
+        if a.verbose:
+            print(f"    à corriger : {e.get('where_to_fix')}")
+            if e.get("log"):
+                print(f"    log agent  : {e['log']}")
+            print(f"    fichier    : {e['file']}")
+    if not a.verbose:
+        print(f"\n{len(entries)} erreur(s). Détails : `factory errors -v` ou les fichiers de {Layout(_root(a.root)).errors}")
+    return 0
 
 
 def cmd_proceed(a: argparse.Namespace) -> int:
@@ -100,10 +127,19 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_status)
 
+    s = sub.add_parser("errors", help="incidents enregistrés dans .factory/errors/ (hors rejets du reviewer)")
+    s.add_argument("--task", help="filtrer par tâche")
+    s.add_argument("--kind", choices=sorted(errors.KINDS), help="filtrer par type")
+    s.add_argument("--family", choices=sorted({f for f, _ in errors.KINDS.values()}), help="filtrer par famille")
+    s.add_argument("--last", type=int, help="seulement les N dernières")
+    s.add_argument("-v", "--verbose", action="store_true", help="où corriger, log de l'agent, fichier")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_errors)
+
     s = sub.add_parser("agent", help="lancer un superviseur pour un rôle")
     s.add_argument("role")
     s.add_argument("--id", help="identifiant de l'agent (défaut : <rôle>-1)")
-    s.add_argument("--once", action="store_true", help="traiter au plus une tâche puis sortir (code 3 si rien à faire)")
+    s.add_argument("--once", action="store_true", help="traiter au plus une tâche puis sortir (code 3 : rien à faire, 4 : erreur interne)")
     s.add_argument("--poll", type=float, default=15, help="intervalle d'attente en secondes")
     s.set_defaults(fn=cmd_agent)
 

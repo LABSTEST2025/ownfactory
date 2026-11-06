@@ -13,10 +13,11 @@ import os
 import signal
 import subprocess
 import time
+import traceback
 from collections.abc import Callable
 from pathlib import Path
 
-from factory import config, gitops, prompts, results, tasks
+from factory import config, errors, gitops, prompts, results, tasks
 from factory.layout import Layout
 from factory.state import Blackboard, file_lock
 
@@ -44,6 +45,10 @@ class Supervisor:
         self.agent_id = agent_id
         self.bb = Blackboard(self.lay.state)
         self._log = log
+        self._current: tuple[str, str] | None = None   # (task id, status we hold it in), for crash recovery
+        self._task: dict | None = None
+        self._agent_log: Path | None = None
+        self.crashed = False
 
     def log(self, msg: str) -> None:
         self._log(f"[{self.agent_id}] {msg}")
@@ -60,7 +65,49 @@ class Supervisor:
                 time.sleep(poll_s)
 
     def run_once(self) -> bool:
-        """Process at most one unit of work. Returns False when there was nothing to do."""
+        """Process at most one unit of work. Returns False when there was nothing to do.
+
+        A crash of the supervisor itself is recorded in errors/, the task it held is handed
+        back (counted as an attempt, so a crash loop still ends in BLOCKED) and the loop goes on.
+        """
+        self._current, self._task, self._agent_log, self.crashed = None, None, None, False
+        try:
+            return self._run_once()
+        except Exception as e:  # noqa: BLE001 — the supervisor must survive its own bugs
+            held = self._current is not None
+            self._handle_crash(e)
+            return held  # False when nothing was held: the caller sleeps instead of crash-looping
+
+    def _handle_crash(self, exc: Exception) -> None:
+        self.crashed = True
+        tb = traceback.format_exc()
+        held = self._current
+        self.log(f"ERREUR interne : {exc!r} — voir {self.lay.errors}")
+        self._error("supervisor_crash", f"{type(exc).__name__}: {exc}", traceback=tb)
+        if not held:
+            return
+        tid, status = held
+        reason = f"erreur interne de la factory (pas votre travail) : {type(exc).__name__}: {exc}"
+        try:
+            if status == tasks.IN_PROGRESS:
+                self._apply(tid, status, lambda s, t: tasks.reject(s, t, self.agent_id, reason, self.cfg.max_attempts))
+            elif status == tasks.REVIEWING:
+                self._apply(tid, status, lambda s, t: tasks.invalid_review(s, t, self.agent_id, reason, self.cfg.max_attempts))
+            elif status == tasks.APPROVED:
+                self._apply(tid, status, lambda s, t: tasks.move(s, t, tasks.BLOCKED, self.agent_id, reason[:200]))
+        except Exception as e2:  # noqa: BLE001 — state itself unusable: the lease will hand the task back
+            self.log(f"{tid} : impossible de rendre la tâche ({e2!r}), le bail la rendra")
+
+    def _error(self, kind: str, message: str, traceback: str | None = None) -> None:
+        t = self._task
+        try:
+            errors.record(self.lay.errors, kind, task_id=t["id"] if t else (self._current or (None,))[0],
+                          attempt=t["attempt"] if t else None, agent_id=self.agent_id, message=message,
+                          log=self._agent_log, traceback=traceback)
+        except OSError as e:
+            self.log(f"impossible d'enregistrer l'erreur {kind} : {e}")
+
+    def _run_once(self) -> bool:
         with self.bb.modify() as s:
             for tid in tasks.release_expired(s, self.cfg.lease_minutes):
                 self.log(f"{tid} : bail expiré, tâche rendue")
@@ -71,6 +118,7 @@ class Supervisor:
                 t = tasks.claim_review(s, self.role.works_on, self.agent_id)
                 task = copy.deepcopy(t) if t else None
             if task:
+                self._current, self._task = (task["id"], tasks.REVIEWING), task
                 self.log(f"{task['id']} : revue")
                 self._review(task)
             return task is not None
@@ -78,6 +126,7 @@ class Supervisor:
             t = tasks.claim_work(s, self.role.works_on, self.agent_id)
             task = copy.deepcopy(t) if t else None
         if task:
+            self._current, self._task = (task["id"], tasks.IN_PROGRESS), task
             self.log(f"{task['id']} : tentative {task['attempt']}")
             self._work(task)
         return task is not None
@@ -98,8 +147,9 @@ class Supervisor:
         self.log(f"{tid} : renvoyée — {reason.splitlines()[0][:120]}")
         self._apply(tid, expected, lambda s, t: tasks.reject(s, t, self.agent_id, reason, self.cfg.max_attempts))
 
-    def _block(self, tid: str, expected: str, reason: str) -> None:
+    def _block(self, tid: str, expected: str, reason: str, kind: str) -> None:
         self.log(f"{tid} : BLOCKED — {reason[:120]}")
+        self._error(kind, reason)
 
         def fn(s: dict, t: dict) -> None:
             t["feedback"].append({"attempt": t["attempt"], "by": self.agent_id, "reason": reason})
@@ -122,6 +172,7 @@ class Supervisor:
         self.lay.logs.mkdir(parents=True, exist_ok=True)
         stamp = time.strftime("%Y%m%dT%H%M%S")
         log_path = self.lay.logs / f"{task['id']}.{self.role.name}.a{task['attempt']}.{stamp}.log"
+        self._agent_log = log_path
         with open(log_path, "w", encoding="utf-8") as log:
             log.write(f"$ {' '.join(cmd)}\n=== PROMPT ===\n{prompt}\n=== OUTPUT ===\n")
             log.flush()
@@ -154,12 +205,12 @@ class Supervisor:
         try:
             created = gitops.ensure_worktree(self.lay.root, wt, branch, base=self.cfg.integration_branch)
         except gitops.GitError as e:
-            self._block(tid, tasks.IN_PROGRESS, f"création du worktree impossible : {e}")
+            self._block(tid, tasks.IN_PROGRESS, f"création du worktree impossible : {e}", "environment")
             return
         if created and self.cfg.post_worktree:
             ok, out = run_shell(self.cfg.post_worktree, wt)
             if not ok:
-                self._block(tid, tasks.IN_PROGRESS, f"post_worktree a échoué (environnement) :\n{out}")
+                self._block(tid, tasks.IN_PROGRESS, f"post_worktree a échoué (environnement) :\n{out}", "environment")
                 return
         if not created and not gitops.sync_with(wt, self.cfg.integration_branch):
             self.log(f"{tid} : conflit en synchronisant avec l'intégration, poursuite sur l'ancienne base")
@@ -170,6 +221,7 @@ class Supervisor:
         try:
             _, timed_out = self._run_agent(prompt, task, wt, result_path)
         except ProviderUnavailable as e:
+            self._error("provider_unavailable", str(e))
             self._undo_claim(tid, tasks.IN_PROGRESS, tasks.TODO)
             raise SystemExit(f"[{self.agent_id}] {e}") from e
 
@@ -183,19 +235,22 @@ class Supervisor:
         gitops.commit_all(wt, f"{tid}: {summary.splitlines()[0][:72]} (tentative {task['attempt']})")
 
         if timed_out:
+            self._error("timeout", f"timeout après {self.role.timeout_minutes} min")
             self._reject(tid, tasks.IN_PROGRESS, f"timeout après {self.role.timeout_minutes} min")
             return
         if error:
+            self._error("invalid_result", error)
             self._reject(tid, tasks.IN_PROGRESS, f"résultat invalide : {error}")
             return
         if parsed["status"] == "blocked":
-            self._block(tid, tasks.IN_PROGRESS, f"bloqué par l'agent : {parsed['blocked_reason']}")
+            self._block(tid, tasks.IN_PROGRESS, f"bloqué par l'agent : {parsed['blocked_reason']}", "agent_blocked")
             return
         checks = tasks.effective_checks(task, self.cfg.checks)
         if checks:
             ok, out = run_shell(checks, wt)
             gitops.remove_untracked(wt)
             if not ok:
+                self._error("checks_failed", f"`{checks}` :\n{out}")
                 self._reject(tid, tasks.IN_PROGRESS, f"checks échoués (`{checks}`) :\n{out}")
                 return
 
@@ -214,7 +269,7 @@ class Supervisor:
         tid = task["id"]
         wt = self.lay.task_wt(tid)
         if not wt.exists():
-            self._block(tid, tasks.REVIEWING, "worktree de la tâche introuvable")
+            self._block(tid, tasks.REVIEWING, "worktree de la tâche introuvable", "environment")
             return
         result_path = wt / results.RESULT_FILE
         result_path.unlink(missing_ok=True)
@@ -223,6 +278,7 @@ class Supervisor:
         try:
             _, timed_out = self._run_agent(prompt, task, wt, result_path)
         except ProviderUnavailable as e:
+            self._error("provider_unavailable", str(e))
             self._undo_claim(tid, tasks.REVIEWING, tasks.TO_REVIEW)
             raise SystemExit(f"[{self.agent_id}] {e}") from e
 
@@ -239,6 +295,7 @@ class Supervisor:
             error = f"timeout après {self.role.timeout_minutes} min"
         if error:
             self.log(f"{tid} : revue invalide — {error}")
+            self._error("timeout" if timed_out else "invalid_review", error)
             self._apply(tid, tasks.REVIEWING,
                         lambda s, t: tasks.invalid_review(s, t, self.agent_id, error, self.cfg.max_attempts))
             return
@@ -265,6 +322,7 @@ class Supervisor:
             if tasks.get(self.bb.read(), tid)["status"] != tasks.APPROVED:
                 return False
             task = tasks.get(self.bb.read(), tid)
+            self._current, self._task = (tid, tasks.APPROVED), task
             ok, info = gitops.merge_branch(self.lay.integration_wt, self.lay.task_branch(tid),
                                            f"factory: merge {tid} — {task['desc'].splitlines()[0][:60]}")
 
@@ -279,6 +337,9 @@ class Supervisor:
                                           "reason": f"conflit de merge avec l'intégration :\n{info[-2000:]}"})
                     tasks.move(s, t, tasks.BLOCKED, self.agent_id, "conflit de merge")
 
+            if not ok:
+                self._error("merge_conflict", info[-4000:])
             self._apply(tid, tasks.APPROVED, finish)
+            self._current = None
             self.log(f"{tid} : {'mergée ' + info[:12] if ok else 'BLOCKED (conflit de merge)'}")
             return True

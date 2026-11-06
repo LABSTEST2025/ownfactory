@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from factory import config, gitops, results, tasks
+from factory import config, errors, gitops, results, tasks
 from factory.layout import DIRNAME, Layout
 from factory.state import Blackboard
 
@@ -91,6 +91,9 @@ def status_text(root: Path) -> str:
         if t["status"] == tasks.BLOCKED:
             reason = t["feedback"][-1]["reason"] if t["feedback"] else "?"
             lines.append(f"\n✗ {t['id']} BLOCKED : {reason[:300]}\n  puis `factory unblock {t['id']} --note \"...\"`")
+    n = len(errors.load_all(Layout(root).errors))
+    if n:
+        lines.append(f"\n⚠ {n} erreur(s) enregistrée(s) dans .factory/errors/ : `factory errors`")
     if tasks.goal_complete(s):
         lines.append("\n✓ Objectif terminé : tout est mergé dans la branche d'intégration.")
     return "\n".join(lines)
