@@ -129,6 +129,11 @@ def diff_since(wt: Path, base: str) -> tuple[str, str]:
     return stat, diff
 
 
+def changed_files(wt: Path, base: str) -> list[str]:
+    """Paths changed by the worktree branch since it forked from `base`."""
+    return [l for l in git(wt, "diff", "--name-only", f"{base}...HEAD").stdout.splitlines() if l]
+
+
 def merge_branch(integration_wt: Path, branch: str, message: str) -> tuple[bool, str]:
     """Merge `branch` into the integration worktree. Returns (ok, commit sha or error)."""
     p = git(integration_wt, "merge", "--no-ff", "--no-edit", "-m", message, branch, check=False, identity=True)

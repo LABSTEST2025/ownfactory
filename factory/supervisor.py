@@ -168,6 +168,7 @@ class Supervisor:
             "FACTORY_TASK_KIND": task["kind"],
             "FACTORY_ATTEMPT": str(task["attempt"]),
             "FACTORY_RESULT_FILE": str(result_path),
+            "FACTORY_ARTIFACT": task.get("artifact") or "",
         }
         self.lay.logs.mkdir(parents=True, exist_ok=True)
         stamp = time.strftime("%Y%m%dT%H%M%S")
@@ -245,6 +246,12 @@ class Supervisor:
         if parsed["status"] == "blocked":
             self._block(tid, tasks.IN_PROGRESS, f"bloqué par l'agent : {parsed['blocked_reason']}", "agent_blocked")
             return
+        if tasks.is_phase(task):
+            problem = self._phase_problem(task, wt)
+            if problem:
+                self._error("invalid_result", problem)
+                self._reject(tid, tasks.IN_PROGRESS, problem)
+                return
         checks = tasks.effective_checks(task, self.cfg.checks)
         if checks:
             ok, out = run_shell(checks, wt)
@@ -262,6 +269,19 @@ class Supervisor:
 
         if self._apply(tid, tasks.IN_PROGRESS, submit):
             self.log(f"{tid} : soumise en revue")
+
+    def _phase_problem(self, task: dict, wt: Path) -> str | None:
+        """Mechanical floor of a phase: its document exists, and nothing outside docs_dir changed."""
+        doc = wt / task["artifact"]
+        if not doc.is_file() or not doc.read_text(encoding="utf-8", errors="replace").strip():
+            return f"document attendu absent ou vide : {task['artifact']}"
+        docs = Path(self.cfg.docs_dir)
+        outside = [f for f in gitops.changed_files(wt, self.cfg.integration_branch)
+                   if not Path(f).is_relative_to(docs)]
+        if outside:
+            return (f"une phase ne modifie que {self.cfg.docs_dir}/ ; à retirer de la branche : "
+                    + ", ".join(outside[:20]))
+        return None
 
     # ---- reviewer ---------------------------------------------------------
 
@@ -330,8 +350,8 @@ class Supervisor:
                 if ok:
                     t["merge_commit"] = info
                     tasks.move(s, t, tasks.MERGED, self.agent_id, info[:12])
-                    if t["kind"] == "plan" and self.cfg.plan_to_code == "auto":
-                        tasks.expand_plan(s, t, self.agent_id)
+                    if tasks.is_gate(t) and self.cfg.gate(t["kind"]) == "auto":
+                        tasks.advance(s, t, self.agent_id)
                 else:
                     t["feedback"].append({"attempt": t["attempt"], "by": self.agent_id,
                                           "reason": f"conflit de merge avec l'intégration :\n{info[-2000:]}"})

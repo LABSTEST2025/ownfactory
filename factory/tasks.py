@@ -31,8 +31,11 @@ ALLOWED = {
     (APPROVED, MERGED),         # supervisor merged into integration
     (APPROVED, BLOCKED),        # merge conflict
     (BLOCKED, TODO),            # human unblock
+    (MERGED, TODO),             # human asks for a revision at a gate (only through `revise`)
 }
 CLAIMED = (IN_PROGRESS, REVIEWING)
+PLAN, CODE = "plan", "code"
+INITIAL_PLAN_ID = "P1"
 ITEM_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
 
 
@@ -48,10 +51,12 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def new_state(spec: str) -> dict:
+def new_state(spec: str, phases: list[dict] | tuple[dict, ...] = ()) -> dict:
+    """`phases`: the run's upstream phases in order, each {name, artifact, desc, done_when}."""
     return {
         "version": 1,
         "goal": {"spec": spec, "created_at": now_iso()},
+        "phases": [dict(ph) for ph in phases],
         "tasks": [],
         "events": [],
     }
@@ -59,7 +64,8 @@ def new_state(spec: str) -> dict:
 
 def new_task(task_id: str, kind: str, desc: str, done_when: str, spec: str,
              depends: list[str] | tuple[str, ...] = (), parent: str | None = None,
-             checks: str | None = None) -> dict:
+             checks: str | None = None, artifact: str | None = None,
+             inputs: list[str] | tuple[str, ...] = ()) -> dict:
     return {
         "id": task_id,
         "kind": kind,
@@ -69,6 +75,8 @@ def new_task(task_id: str, kind: str, desc: str, done_when: str, spec: str,
         "depends": list(depends),
         "parent": parent,
         "checks": checks,           # None: the global [factory] checks apply
+        "artifact": artifact,       # phase tasks: the document they must write
+        "inputs": list(inputs),     # approved upstream documents, binding for this task
         "status": TODO,
         "attempt": 0,
         "review_failures": 0,
@@ -80,6 +88,36 @@ def new_task(task_id: str, kind: str, desc: str, done_when: str, spec: str,
         "merge_commit": None,
         "expanded": False,
     }
+
+
+def plan_task(spec: str, inputs: list[str] | tuple[str, ...] = ()) -> dict:
+    return new_task(
+        INITIAL_PLAN_ID, PLAN,
+        desc="Decompose the goal spec into code tasks that can be implemented and reviewed independently.",
+        done_when="The task list covers the whole spec; each task is cohesive, independently verifiable, "
+                  "has an observable 'done when' and explicit dependencies.",
+        spec=spec, inputs=inputs,
+    )
+
+
+def phase_task(phase: dict, spec: str, inputs: list[str] | tuple[str, ...] = ()) -> dict:
+    return new_task(phase["name"], phase["name"], phase["desc"], phase["done_when"], spec,
+                    artifact=phase["artifact"], inputs=inputs)
+
+
+def first_task(state: dict) -> dict:
+    """The run starts with the first upstream phase, or directly with the plan."""
+    spec = state["goal"]["spec"]
+    return phase_task(state["phases"][0], spec) if state.get("phases") else plan_task(spec)
+
+
+def is_phase(task: dict) -> bool:
+    return bool(task.get("artifact"))
+
+
+def is_gate(task: dict) -> bool:
+    """Tasks whose merge opens a transition (to the next phase, the plan or the code)."""
+    return task["kind"] != CODE
 
 
 def get(state: dict, task_id: str) -> dict:
@@ -214,12 +252,39 @@ def validate_plan_items(items: object) -> list[dict]:
     return out
 
 
-def expand_plan(state: dict, plan: dict, actor: str) -> list[str]:
+def advance(state: dict, task: dict, actor: str) -> list[str]:
+    """Open the transition after a merged gate task: phase -> next phase -> plan -> code tasks."""
+    if not is_gate(task) or task["status"] != MERGED:
+        raise TransitionError(f"{task['id']} : seule une phase ou un plan MERGED peut être lancé")
+    if task["expanded"]:
+        raise TransitionError(f"{task['id']} : déjà lancé")
+    if task["kind"] == PLAN:
+        return _expand_plan(state, task, actor)
+    names = [ph["name"] for ph in state["phases"]]
+    later = state["phases"][names.index(task["kind"]) + 1:]
+    inputs = [*task.get("inputs", []), task["artifact"]]
+    nxt = phase_task(later[0], task["spec"], inputs) if later else plan_task(task["spec"], inputs)
+    if any(t["id"] == nxt["id"] for t in state["tasks"]):
+        raise TransitionError(f"tâche {nxt['id']} déjà existante")
+    state["tasks"].append(nxt)
+    task["expanded"] = True
+    state["events"].append({"at": now_iso(), "task": task["id"], "from": MERGED, "to": MERGED, "by": actor,
+                            "note": f"phase suivante : {nxt['id']}"})
+    return [nxt["id"]]
+
+
+def revise(state: dict, task: dict, actor: str, note: str) -> None:
+    """Human at a gate: send the merged work back to its doer instead of moving on."""
+    if not is_gate(task) or task["status"] != MERGED or task["expanded"]:
+        raise TransitionError(f"{task['id']} : seule une phase ou un plan en attente de validation peut être retouché")
+    task["feedback"].append({"attempt": task["attempt"], "by": actor, "reason": note})
+    task["attempt"] = 0
+    task["review_failures"] = 0
+    move(state, task, TODO, actor, note[:200])
+
+
+def _expand_plan(state: dict, plan: dict, actor: str) -> list[str]:
     """Plan -> code transition: one code task per plan item, dependencies remapped."""
-    if plan["kind"] != "plan" or plan["status"] != MERGED:
-        raise TransitionError(f"{plan['id']} : seul un plan MERGED peut être lancé")
-    if plan["expanded"]:
-        raise TransitionError(f"{plan['id']} : déjà lancé")
     existing = {t["id"] for t in state["tasks"]}
     created = []
     for it in plan["output"] or []:
@@ -227,8 +292,8 @@ def expand_plan(state: dict, plan: dict, actor: str) -> list[str]:
         if cid in existing:
             raise TransitionError(f"tâche {cid} déjà existante")
         deps = [f"{plan['id']}-{d}" for d in it["depends"]]
-        state["tasks"].append(new_task(cid, "code", it["desc"], it["done_when"], plan["spec"], deps,
-                                       parent=plan["id"], checks=it.get("checks")))
+        state["tasks"].append(new_task(cid, CODE, it["desc"], it["done_when"], plan["spec"], deps,
+                                       parent=plan["id"], checks=it.get("checks"), inputs=plan.get("inputs", [])))
         created.append(cid)
     plan["expanded"] = True
     state["events"].append({"at": now_iso(), "task": plan["id"], "from": MERGED, "to": MERGED, "by": actor,
@@ -238,13 +303,13 @@ def expand_plan(state: dict, plan: dict, actor: str) -> list[str]:
 
 def effective_checks(task: dict, default: str) -> str:
     """Mechanical checks for a code task: its own command if the approved plan set one, else the global one."""
-    if task["kind"] != "code":
+    if task["kind"] != CODE:
         return ""
     return task.get("checks") or default
 
 
 def pending_gates(state: dict) -> list[dict]:
-    return [t for t in state["tasks"] if t["kind"] == "plan" and t["status"] == MERGED and not t["expanded"]]
+    return [t for t in state["tasks"] if is_gate(t) and t["status"] == MERGED and not t["expanded"]]
 
 
 def goal_complete(state: dict) -> bool:

@@ -77,12 +77,12 @@ class PlanTest(unittest.TestCase):
                                              {"id": "b", "desc": "x", "done_when": "y", "depends": ["a"]}])
         s = state_with(p)
         with self.assertRaises(T.TransitionError):
-            T.expand_plan(s, p, "human")
+            T.advance(s, p, "human")
         p["status"] = T.MERGED
-        self.assertEqual(T.expand_plan(s, p, "human"), ["P1-a", "P1-b"])
+        self.assertEqual(T.advance(s, p, "human"), ["P1-a", "P1-b"])
         self.assertEqual(T.get(s, "P1-b")["depends"], ["P1-a"])
         with self.assertRaises(T.TransitionError):
-            T.expand_plan(s, p, "human")
+            T.advance(s, p, "human")
 
     def test_task_checks_override_global_ones(self):
         p = T.new_task("P1", "plan", "d", "w", "g")
@@ -90,13 +90,54 @@ class PlanTest(unittest.TestCase):
                                              {"id": "b", "desc": "x", "done_when": "y"}])
         p["status"] = T.MERGED
         s = state_with(p)
-        T.expand_plan(s, p, "human")
+        T.advance(s, p, "human")
         self.assertEqual(T.effective_checks(T.get(s, "P1-a"), "make test"), "true")
         self.assertEqual(T.effective_checks(T.get(s, "P1-b"), "make test"), "make test")
         self.assertEqual(T.effective_checks(p, "make test"), "")   # plans are never checked
         legacy = T.new_task("x", "code", "d", "w", "g")
         del legacy["checks"]                                      # state written before this field existed
         self.assertEqual(T.effective_checks(legacy, "make test"), "make test")
+
+
+PHASES = [{"name": n, "artifact": f"docs/{n}.md", "desc": "d", "done_when": "w"} for n in ("prd", "ux")]
+
+
+class PhaseTest(unittest.TestCase):
+    def merged(self, t):
+        t["status"] = T.MERGED
+        return t
+
+    def test_first_task_is_first_phase_or_plan(self):
+        self.assertEqual(T.first_task(T.new_state("g", PHASES))["id"], "prd")
+        self.assertEqual(T.first_task(T.new_state("g"))["id"], T.INITIAL_PLAN_ID)
+
+    def test_advance_chains_phases_then_plan_with_cumulated_inputs(self):
+        s = T.new_state("g", PHASES)
+        prd = T.first_task(s)
+        s["tasks"].append(prd)
+        with self.assertRaises(T.TransitionError):
+            T.advance(s, prd, "human")              # not merged yet
+        self.assertEqual(T.advance(s, self.merged(prd), "human"), ["ux"])
+        ux = T.get(s, "ux")
+        self.assertEqual((ux["kind"], ux["artifact"], ux["inputs"]), ("ux", "docs/ux.md", ["docs/prd.md"]))
+        self.assertEqual(T.advance(s, self.merged(ux), "human"), ["P1"])
+        self.assertEqual(T.get(s, "P1")["inputs"], ["docs/prd.md", "docs/ux.md"])
+        with self.assertRaises(T.TransitionError):
+            T.advance(s, ux, "human")               # already advanced
+        self.assertEqual(T.pending_gates(s), [])
+
+    def test_revise_only_at_a_pending_gate(self):
+        s = T.new_state("g", PHASES)
+        prd = self.merged(T.first_task(s))
+        prd["attempt"] = 2
+        s["tasks"].append(prd)
+        self.assertEqual(T.pending_gates(s), [prd])
+        T.revise(s, prd, "human", "more detail")
+        self.assertEqual((prd["status"], prd["attempt"], prd["feedback"][-1]["by"]), (T.TODO, 0, "human"))
+        code = self.merged(T.new_task("c", "code", "d", "w", "g"))
+        s["tasks"].append(code)
+        with self.assertRaises(T.TransitionError):
+            T.revise(s, code, "human", "no")        # code has no gate
 
 
 if __name__ == "__main__":

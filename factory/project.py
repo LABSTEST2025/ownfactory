@@ -11,8 +11,6 @@ from factory import config, errors, gitops, results, tasks
 from factory.layout import ARCHIVE_DIRNAME, DIRNAME, Layout
 from factory.state import Blackboard
 
-INITIAL_PLAN_ID = "P1"
-
 
 class ProjectError(Exception):
     pass
@@ -24,7 +22,8 @@ def require_human() -> None:
         raise ProjectError("commande réservée à l'humain (lancée depuis une session d'agent)")
 
 
-def init(root: Path, goal: str, config_path: Path | None = None) -> Layout:
+def init(root: Path, goal: str, config_path: Path | None = None, phases: list[str] | None = None) -> Layout:
+    """`phases`: upstream phases of this run (None: every phase the config declares, []: straight to the plan)."""
     lay = Layout(root)
     if lay.dir.exists():
         raise ProjectError(f"{lay.dir} existe déjà : supprimez-le (et `git worktree prune`) pour repartir de zéro")
@@ -38,30 +37,35 @@ def init(root: Path, goal: str, config_path: Path | None = None) -> Layout:
     if not gitops.is_committed(root, str(goal_rel)):
         raise ProjectError(f"{goal_rel} doit être suivi par git et commité (les worktrees partent des commits)")
 
-    config.load(config_path or config.DEFAULT_CONFIG)  # validate before touching anything
+    config.load(config_path or config.DEFAULT_CONFIG).select_phases(phases)  # validate before touching anything
     cfg = config.freeze(config_path or config.DEFAULT_CONFIG, lay.dir)
     gitops.add_excludes(root, [f"{DIRNAME}/", f"{ARCHIVE_DIRNAME}/", results.RESULT_FILE])
     if not gitops.branch_exists(root, cfg.integration_branch):
         gitops.git(root, "branch", cfg.integration_branch, "HEAD")
     gitops.ensure_worktree(root, lay.integration_wt, cfg.integration_branch, base=cfg.integration_branch)
 
-    state = tasks.new_state(str(goal_rel))
-    state["tasks"].append(tasks.new_task(
-        INITIAL_PLAN_ID, "plan",
-        desc="Decompose the goal spec into code tasks that can be implemented and reviewed independently.",
-        done_when="The task list covers the whole spec; each task is cohesive, independently verifiable, "
-                  "has an observable 'done when' and explicit dependencies.",
-        spec=str(goal_rel),
-    ))
+    selected = [{"name": ph.name, "artifact": ph.artifact, "desc": ph.desc, "done_when": ph.done_when}
+                for ph in cfg.select_phases(phases)]
+    state = tasks.new_state(str(goal_rel), selected)
+    state["tasks"].append(tasks.first_task(state))
     Blackboard(lay.state).create(state)
     return lay
 
 
-def proceed(root: Path, plan_id: str) -> list[str]:
+def proceed(root: Path, task_id: str) -> list[str]:
+    """Human gate: validate a merged phase or plan and open the next step."""
     require_human()
     bb = Blackboard(Layout(root).state)
     with bb.modify() as s:
-        return tasks.expand_plan(s, tasks.get(s, plan_id), "human")
+        return tasks.advance(s, tasks.get(s, task_id), "human")
+
+
+def revise(root: Path, task_id: str, note: str) -> None:
+    """Human gate: send a merged phase or plan back to its doer with a note instead of validating it."""
+    require_human()
+    bb = Blackboard(Layout(root).state)
+    with bb.modify() as s:
+        tasks.revise(s, tasks.get(s, task_id), "human", note)
 
 
 def unblock(root: Path, task_id: str, note: str) -> None:
@@ -133,12 +137,17 @@ def clean(root: Path, integration: bool = False, force: bool = False) -> list[st
 def status_text(root: Path) -> str:
     s = Blackboard(Layout(root).state).read()
     lines = [f"Objectif : {s['goal']['spec']}", ""]
-    lines.append(f"{'ID':<14} {'TYPE':<5} {'STATUT':<12} {'ESSAI':<5} {'AGENT':<12} DESCRIPTION")
+    if s.get("phases"):
+        lines.insert(1, "Phases : " + " → ".join([ph["name"] for ph in s["phases"]] + ["plan", "code"]))
+    lines.append(f"{'ID':<14} {'TYPE':<12} {'STATUT':<12} {'ESSAI':<5} {'AGENT':<14} DESCRIPTION")
     for t in s["tasks"]:
         desc = t["desc"].splitlines()[0][:60]
-        lines.append(f"{t['id']:<14} {t['kind']:<5} {t['status']:<12} {t['attempt']:<5} {t['claimed_by'] or '-':<12} {desc}")
+        lines.append(f"{t['id']:<14} {t['kind']:<12} {t['status']:<12} {t['attempt']:<5} {t['claimed_by'] or '-':<14} {desc}")
     for t in tasks.pending_gates(s):
-        lines.append(f"\n→ Plan {t['id']} approuvé et mergé : relisez-le puis lancez `factory proceed {t['id']}`")
+        what = f"Phase {t['id']} approuvée et mergée : relisez {t['artifact']}" if tasks.is_phase(t) \
+            else f"Plan {t['id']} approuvé et mergé : relisez-le"
+        lines.append(f"\n→ {what}, puis `factory proceed {t['id']}`"
+                     f"\n  ou `factory revise {t['id']} --note \"…\"` pour le faire retoucher")
         overrides = [it for it in t["output"] or [] if it.get("checks")]
         for it in overrides:
             lines.append(f"  ⚠ {it['id']} remplace les checks globaux par : {it['checks']}")
@@ -151,6 +160,9 @@ def status_text(root: Path) -> str:
         lines.append(f"\n⚠ {n} erreur(s) enregistrée(s) dans .factory/errors/ : `factory errors`")
     if tasks.goal_complete(s):
         integ = config.load(Layout(root).config).integration_branch
+        docs = [t["artifact"] for t in s["tasks"] if tasks.is_phase(t)]
+        if docs:
+            lines.append("\nDocuments de phase (mergés avec le code) : " + ", ".join(docs))
         lines.append("\n✓ Objectif terminé : tout est mergé dans la branche d'intégration.\n"
                      f"  relire  : git diff HEAD...{integ}   (code déplié dans .factory/worktrees/_integration)\n"
                      f"  merger  : git merge {integ}\n"

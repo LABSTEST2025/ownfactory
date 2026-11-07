@@ -15,9 +15,52 @@ post_worktree = ""          # préparation de chaque worktree neuf, ex. "uv sync
 review_diff_limit = 60000   # taille max (caractères) du diff injecté dans le prompt du reviewer
 
 [transitions]
-# "manual" : après approbation du plan, un humain lance `factory proceed <plan-id>`.
+# "manual" : après approbation du plan, un humain lance `factory proceed <plan-id>`
+#            (ou `factory revise <plan-id> --note "…"` pour le faire retoucher).
 # "auto"   : les tâches code sont créées dès que le plan est mergé.
 plan_to_code = "manual"
+
+# Phases amont (inspirées de BMAD), exécutées dans l'ordre de déclaration avant le plan.
+# Chaque phase est UNE tâche : un rôle doer écrit un document, le reviewer le juge, le superviseur
+# le merge dans l'intégration ; les phases suivantes, le plan et le code le reçoivent comme entrée.
+# Règle mécanique : une phase ne modifie que des fichiers sous docs_dir, et son document doit exister.
+# gate : "manual" -> `factory proceed <phase>` (ou `factory revise <phase> --note "…"`) ;
+#        "auto"   -> l'étape suivante démarre dès le merge.
+# Un run peut n'en garder qu'une partie : `factory init --phases prd,architecture` (ou `--phases none`).
+[pipeline]
+docs_dir = "docs/factory"
+
+[phases.analysis]
+artifact = "docs/factory/brief.md"
+gate = "auto"               # les questions bloquantes passent par `blocked` -> `factory unblock --note`
+desc = """Analyse the goal spec and the existing repository, then write the product brief: problem, users, \
+current state of the code, constraints, assumptions and open questions."""
+done_when = """The brief restates the intent faithfully, describes what already exists, separates facts from \
+assumptions, and lists no open question that would change the scope (those must be reported as blocked)."""
+
+[phases.prd]
+artifact = "docs/factory/prd.md"
+gate = "manual"             # l'humain valide le QUOI
+desc = """Write the product requirements: numbered functional requirements (FR1, FR2…), non-functional \
+requirements (NFR1…), observable acceptance criteria and explicit out-of-scope items."""
+done_when = """Every requirement is testable and traceable to the goal spec or the brief; the goal's acceptance \
+criteria are all covered; nothing out of scope sneaks in."""
+
+[phases.ux]
+artifact = "docs/factory/ux.md"
+gate = "auto"
+desc = """Design the user experience of every interface the product exposes (GUI, CLI or API): journeys, \
+screens or commands, states (empty, loading, error), interactions, content and accessibility."""
+done_when = """Every user-facing FR has a journey and the screens or commands it needs, with all their states; \
+the spec is precise enough to implement and test without guessing."""
+
+[phases.architecture]
+artifact = "docs/factory/architecture.md"
+gate = "manual"             # l'humain valide le COMMENT
+desc = """Define the technical architecture: components and responsibilities, data model, interfaces between \
+components, technology choices with rationale, source tree, testing strategy and conventions."""
+done_when = """Every FR and NFR maps to a component; interfaces are explicit enough for parallel work; choices \
+fit the existing repository and constraints; risks and trade-offs are stated."""
 
 # Commandes des CLI d'agents. Le prompt est envoyé sur stdin, le répertoire courant
 # est le worktree de la tâche. Vérifiez les options selon votre version de CLI.
@@ -28,7 +71,35 @@ command = ["claude", "-p", "--permission-mode", "auto"]
 command = ["codex", "exec", "--sandbox", "workspace-write", "-"]
 
 # kind     : "doer" (produit) ou "reviewer" (juge)
-# works_on : types de tâches traités ("plan", "code")
+# works_on : types de tâches traités (les phases déclarées, "plan", "code")
+[roles.analyst]
+kind = "doer"
+works_on = ["analysis"]
+provider = "claude"
+contract = "contracts/analyst.md"
+timeout_minutes = 45
+
+[roles.pm]
+kind = "doer"
+works_on = ["prd"]
+provider = "claude"
+contract = "contracts/pm.md"
+timeout_minutes = 45
+
+[roles.ux-designer]
+kind = "doer"
+works_on = ["ux"]
+provider = "claude"
+contract = "contracts/ux-designer.md"
+timeout_minutes = 45
+
+[roles.architect]
+kind = "doer"
+works_on = ["architecture"]
+provider = "claude"
+contract = "contracts/architect.md"
+timeout_minutes = 60
+
 [roles.planner]
 kind = "doer"
 works_on = ["plan"]
@@ -45,13 +116,17 @@ timeout_minutes = 90
 
 [roles.reviewer]
 kind = "reviewer"
-works_on = ["plan", "code"]
+works_on = ["analysis", "prd", "ux", "architecture", "plan", "code"]
 provider = "claude"          # mettre "codex" pour un relecteur d'un autre fournisseur que le doer
 contract = "contracts/reviewer.md"
 timeout_minutes = 45
 
 # Nombre de superviseurs lancés par `factory up`, par rôle.
 [pool]
+analyst = 1
+pm = 1
+ux-designer = 1
+architect = 1
 planner = 1
 coder = 2
 reviewer = 1

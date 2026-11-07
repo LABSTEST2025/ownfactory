@@ -6,6 +6,9 @@
             FAKE_ALWAYS_REJECT=1 rejects everything, FAKE_TAMPER=1 edits a tracked file,
             FAKE_ARTEFACT=1 leaves an untracked artefact (like __pycache__).
 FAKE_TASK_CHECKS=<cmd> makes the planner give task `a` its own checks.
+- phase roles (FACTORY_ARTIFACT set): write the artifact; FAKE_NO_ARTIFACT=1 skips it,
+  FAKE_OUTSIDE_DOCS=1 also writes a file outside the docs directory.
+FAKE_PROMPT_DIR=<dir> saves each prompt as <dir>/<task-id>.<role>.txt.
 """
 
 import json
@@ -13,13 +16,23 @@ import os
 import sys
 from pathlib import Path
 
-sys.stdin.read()  # consume the prompt
+prompt = sys.stdin.read()
 role = os.environ["FACTORY_ROLE"]
 task_id = os.environ["FACTORY_TASK_ID"]
+artifact = os.environ.get("FACTORY_ARTIFACT")
+if os.environ.get("FAKE_PROMPT_DIR"):
+    Path(os.environ["FAKE_PROMPT_DIR"], f"{task_id}.{role}.txt").write_text(prompt)
 attempt = int(os.environ["FACTORY_ATTEMPT"])
 result = Path(os.environ["FACTORY_RESULT_FILE"])
 
-if role == "planner":
+if artifact and role != "reviewer":
+    if not os.environ.get("FAKE_NO_ARTIFACT"):
+        Path(artifact).parent.mkdir(parents=True, exist_ok=True)
+        Path(artifact).write_text(f"# {task_id} attempt {attempt}\n")
+    if os.environ.get("FAKE_OUTSIDE_DOCS"):
+        Path("stray.py").write_text("x = 1\n")
+    data = {"status": "done", "summary": f"wrote {artifact}"}
+elif role == "planner":
     data = {"status": "done", "summary": "two tasks", "tasks": [
         {"id": "a", "desc": "create a file", "done_when": "file exists", "depends": []},
         {"id": "b", "desc": "create b file", "done_when": "file exists", "depends": ["a"]},

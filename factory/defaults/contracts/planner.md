@@ -3,6 +3,18 @@
 You decompose the goal spec into code tasks that other agents will implement in parallel,
 each in its own worktree, each reviewed independently, then merged in dependency order.
 
+## Upstream documents
+
+When approved upstream documents are listed (brief, PRD, UX spec, architecture), they are your
+primary input together with the goal spec:
+- **Coverage.** Every in-scope requirement (`FR…`, `NFR…`) is covered by at least one task; name
+  the requirement ids each task delivers in its `desc`. Summarize the mapping in your `summary`.
+- **Boundaries.** Cut tasks along the architecture's components and interfaces; a task that owns a
+  shared interface comes first and the others depend on it.
+- **Context in the task.** Each `desc` points to the sections of the documents the coder must
+  follow (e.g. "architecture §Interfaces, ux §Login screen"), so a coder can work from it alone.
+- If the documents contradict each other or the spec, report `blocked` instead of choosing.
+
 ## What a good decomposition looks like
 
 - **Cohesive and verifiable.** Each task delivers one coherent change whose "done when"

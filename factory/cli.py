@@ -1,4 +1,4 @@
-"""Command line: `factory init|status|errors|agent|up|proceed|unblock|clean|validate`."""
+"""Command line: `factory init|status|errors|agent|up|proceed|revise|unblock|clean|validate`."""
 
 from __future__ import annotations
 
@@ -21,8 +21,11 @@ def _root(arg: str | None) -> Path:
 
 def cmd_init(a: argparse.Namespace) -> int:
     root = _root(a.root)
-    lay = project.init(root, a.goal, Path(a.config) if a.config else None)
+    phases = None if a.phases is None else [p.strip() for p in a.phases.split(",") if p.strip() and p.strip() != "none"]
+    lay = project.init(root, a.goal, Path(a.config) if a.config else None, phases)
+    s = Blackboard(lay.state).read()
     print(f"Factory initialisée dans {lay.dir}")
+    print("Pipeline : " + " → ".join([ph["name"] for ph in s["phases"]] + ["plan", "code"]))
     print(f"Configuration figée : {lay.config}")
     print("Suite : `factory up` (ou `factory agent <rôle>` dans plusieurs terminaux), puis `factory status`.")
     return 0
@@ -95,8 +98,14 @@ def cmd_errors(a: argparse.Namespace) -> int:
 
 
 def cmd_proceed(a: argparse.Namespace) -> int:
-    created = project.proceed(_root(a.root), a.plan_id)
-    print(f"{len(created)} tâches code créées : {', '.join(created)}")
+    created = project.proceed(_root(a.root), a.task_id)
+    print(f"{len(created)} tâche(s) créée(s) : {', '.join(created)}")
+    return 0
+
+
+def cmd_revise(a: argparse.Namespace) -> int:
+    project.revise(_root(a.root), a.task_id, a.note)
+    print(f"{a.task_id} renvoyée à son agent avec votre note.")
     return 0
 
 
@@ -115,7 +124,8 @@ def cmd_clean(a: argparse.Namespace) -> int:
 def cmd_validate(a: argparse.Namespace) -> int:
     path = Path(a.config) if a.config else config.DEFAULT_CONFIG
     cfg = config.load(path)
-    print(f"OK : {path} — rôles {', '.join(cfg.roles)}, plan_to_code={cfg.plan_to_code}")
+    gates = ", ".join(f"{k}:{cfg.gate(k)}" for k in (*cfg.phases, "plan"))
+    print(f"OK : {path} — rôles {', '.join(cfg.roles)} ; pipeline {' → '.join(cfg.task_kinds)} ; barrières {gates}")
     return 0
 
 
@@ -127,6 +137,8 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("init", help="initialiser la factory pour un objectif")
     s.add_argument("--goal", required=True, help="spec de l'objectif (fichier commité)")
     s.add_argument("--config", help="fichier de configuration (défaut : configuration intégrée)")
+    s.add_argument("--phases", help="phases amont de ce run, séparées par des virgules, dans l'ordre du pipeline "
+                                    "(défaut : toutes celles de la config ; 'none' : directement le plan)")
     s.set_defaults(fn=cmd_init)
 
     s = sub.add_parser("status", help="état des tâches")
@@ -152,9 +164,14 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("up", help="lancer tous les superviseurs du [pool]")
     s.set_defaults(fn=cmd_up)
 
-    s = sub.add_parser("proceed", help="barrière humaine : lancer les tâches code d'un plan approuvé")
-    s.add_argument("plan_id")
+    s = sub.add_parser("proceed", help="barrière humaine : valider une phase ou un plan mergé et lancer l'étape suivante")
+    s.add_argument("task_id")
     s.set_defaults(fn=cmd_proceed)
+
+    s = sub.add_parser("revise", help="barrière humaine : renvoyer une phase ou un plan mergé à son agent avec une note")
+    s.add_argument("task_id")
+    s.add_argument("--note", required=True)
+    s.set_defaults(fn=cmd_revise)
 
     s = sub.add_parser("unblock", help="remettre une tâche BLOCKED en TODO avec une note")
     s.add_argument("task_id")

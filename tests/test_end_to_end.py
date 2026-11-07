@@ -59,7 +59,7 @@ class EndToEndTest(unittest.TestCase):
         return [e for e in errors.load_all(Layout(self.repo).errors) if all(e.get(k) == v for k, v in match.items())]
 
     def test_full_pipeline_with_rejection_and_human_gate(self):
-        project.init(self.repo, "goal.md", self.cfg_path)
+        project.init(self.repo, "goal.md", self.cfg_path, phases=[])
         planner, coder, reviewer = self.sup("planner"), self.sup("coder"), self.sup("reviewer")
 
         self.assertTrue(planner.run_once())
@@ -92,7 +92,7 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(self.errors(), [])              # a reviewer rejection is not an error
 
     def test_reviewer_rejecting_forever_blocks_the_task(self):
-        project.init(self.repo, "goal.md", self.cfg_path)
+        project.init(self.repo, "goal.md", self.cfg_path, phases=[])
         with mock.patch.dict(os.environ, {"FAKE_ALWAYS_REJECT": "1"}):
             planner, reviewer = self.sup("planner"), self.sup("reviewer")
             for _ in range(3):
@@ -103,7 +103,7 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(self.status("P1"), tasks.TODO)
 
     def test_reviewer_tampering_is_discarded_and_verdict_ignored(self):
-        project.init(self.repo, "goal.md", self.cfg_path)
+        project.init(self.repo, "goal.md", self.cfg_path, phases=[])
         self.sup("planner").run_once()
         with mock.patch.dict(os.environ, {"FAKE_TAMPER": "1"}):
             self.sup("reviewer").run_once()
@@ -112,7 +112,7 @@ class EndToEndTest(unittest.TestCase):
         self.assertNotIn("tampered", (Layout(self.repo).task_wt("P1") / "goal.md").read_text())
 
     def test_reviewer_untracked_artefacts_are_not_tampering(self):
-        project.init(self.repo, "goal.md", self.cfg_path)
+        project.init(self.repo, "goal.md", self.cfg_path, phases=[])
         self.sup("planner").run_once()
         with mock.patch.dict(os.environ, {"FAKE_ARTEFACT": "1"}):
             self.sup("reviewer").run_once()
@@ -120,7 +120,7 @@ class EndToEndTest(unittest.TestCase):
         self.assertFalse((Layout(self.repo).task_wt("P1") / "__pycache__").exists())
 
     def test_blocked_by_invalid_reviews_records_why(self):
-        project.init(self.repo, "goal.md", self.cfg_path)
+        project.init(self.repo, "goal.md", self.cfg_path, phases=[])
         self.sup("planner").run_once()
         with mock.patch.dict(os.environ, {"FAKE_TAMPER": "1"}):
             for _ in range(3):
@@ -134,7 +134,7 @@ class EndToEndTest(unittest.TestCase):
         cfg = self.cfg_path.read_text().replace('checks = "ls *.txt && mkdir -p build && touch build/out"',
                                                 'checks = "test -f never-there"')
         self.cfg_path.write_text(cfg)
-        project.init(self.repo, "goal.md", self.cfg_path)
+        project.init(self.repo, "goal.md", self.cfg_path, phases=[])
         with mock.patch.dict(os.environ, {"FAKE_TASK_CHECKS": "test -f P1-a.txt"}):
             self.sup("planner").run_once()
         self.sup("reviewer").run_once()
@@ -157,7 +157,7 @@ class EndToEndTest(unittest.TestCase):
         self.assertTrue(Path(err["log"]).is_file())       # points to the agent's log
 
     def test_supervisor_crash_is_recorded_and_task_handed_back(self):
-        project.init(self.repo, "goal.md", self.cfg_path)
+        project.init(self.repo, "goal.md", self.cfg_path, phases=[])
         self.sup("planner").run_once()
         reviewer = self.sup("reviewer")
         with mock.patch.object(gitops, "diff_since", side_effect=RuntimeError("boom")):
@@ -172,7 +172,7 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(self.status("P1"), tasks.MERGED)
 
     def test_crash_with_no_task_held_does_not_spin(self):
-        project.init(self.repo, "goal.md", self.cfg_path)
+        project.init(self.repo, "goal.md", self.cfg_path, phases=[])
         sup = self.sup("planner")
         with mock.patch.object(tasks, "release_expired", side_effect=ValueError("state")):
             self.assertFalse(sup.run_once())              # caller will sleep
@@ -183,7 +183,7 @@ class EndToEndTest(unittest.TestCase):
     def test_missing_agent_cli_is_recorded(self):
         self.cfg_path.write_text(self.cfg_path.read_text().replace(f'command = ["{sys.executable}", "{FAKE}"]',
                                                                   'command = ["no-such-agent-cli"]'))
-        project.init(self.repo, "goal.md", self.cfg_path)
+        project.init(self.repo, "goal.md", self.cfg_path, phases=[])
         with self.assertRaises(SystemExit):
             self.sup("planner").run_once()
         self.assertEqual(self.status("P1"), tasks.TODO)
@@ -191,7 +191,7 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(err["family"], "environnement")
 
     def test_errors_command_filters(self):
-        project.init(self.repo, "goal.md", self.cfg_path)
+        project.init(self.repo, "goal.md", self.cfg_path, phases=[])
         errors.record(Layout(self.repo).errors, "timeout", task_id="P1", attempt=1, agent_id="x", message="slow")
         errors.record(Layout(self.repo).errors, "checks_failed", task_id="P1-a", attempt=1, agent_id="x", message="red")
         out = []
@@ -209,7 +209,7 @@ class EndToEndTest(unittest.TestCase):
         return sorted(out.split())
 
     def run_to_completion(self):
-        project.init(self.repo, "goal.md", self.cfg_path)
+        project.init(self.repo, "goal.md", self.cfg_path, phases=[])
         planner, coder, reviewer = self.sup("planner"), self.sup("coder"), self.sup("reviewer")
         planner.run_once()
         reviewer.run_once()
@@ -238,7 +238,7 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(len(out.strip().splitlines()), 1)
         self.assertEqual(subprocess.run(["git", "status", "--porcelain"], cwd=self.repo,
                                         capture_output=True, text=True).stdout, "")   # archive is git-ignored
-        project.init(self.repo, "goal.md", self.cfg_path)          # a new run can start
+        project.init(self.repo, "goal.md", self.cfg_path, phases=[])          # a new run can start
 
     def test_clean_keeps_integration_branch_by_default(self):
         self.run_to_completion()
@@ -246,7 +246,7 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(self.branches(), ["factory/integration", "main"])
 
     def test_clean_refuses_unfinished_run_unless_forced(self):
-        project.init(self.repo, "goal.md", self.cfg_path)
+        project.init(self.repo, "goal.md", self.cfg_path, phases=[])
         self.sup("planner").run_once()
         self.sup("reviewer").run_once()
         project.proceed(self.repo, "P1")
@@ -259,10 +259,88 @@ class EndToEndTest(unittest.TestCase):
         self.assertIn("branche supprimée : factory/task/P1", report)   # merged plan: no warning
         self.assertEqual(self.branches(), ["factory/integration", "main"])
 
+    # ---- upstream phases (BMAD-style) ---------------------------------------
+
+    def test_phases_chain_with_gates_revision_and_inputs(self):
+        prompts = self.tmp / "prompts"
+        prompts.mkdir()
+        project.init(self.repo, "goal.md", self.cfg_path, phases=["analysis", "prd", "architecture"])
+        self.assertEqual([t["id"] for t in self.state()["tasks"]], ["analysis"])
+        analyst, pm, architect = self.sup("analyst"), self.sup("pm"), self.sup("architect")
+        planner, coder, reviewer = self.sup("planner"), self.sup("coder"), self.sup("reviewer")
+        self.assertFalse(planner.run_once())                 # no plan before the phases
+
+        with mock.patch.dict(os.environ, {"FAKE_PROMPT_DIR": str(prompts)}):
+            self.assertTrue(analyst.run_once())
+            self.assertTrue(reviewer.run_once())
+            self.assertEqual(self.status("analysis"), tasks.MERGED)
+            self.assertEqual(self.status("prd"), tasks.TODO)     # analysis gate is auto
+            self.assertEqual(tasks.get(self.state(), "prd")["inputs"], ["docs/factory/brief.md"])
+
+            pm.run_once()
+            reviewer.run_once()
+            self.assertEqual([t["id"] for t in tasks.pending_gates(self.state())], ["prd"])   # manual gate
+            self.assertIn("factory revise prd", project.status_text(self.repo))
+            self.assertFalse(architect.run_once())
+
+            project.revise(self.repo, "prd", "add NFRs")             # human asks for a revision
+            prd = tasks.get(self.state(), "prd")
+            self.assertEqual((prd["status"], prd["attempt"]), (tasks.TODO, 0))
+            pm.run_once()
+            self.assertIn("add NFRs", (prompts / "prd.pm.txt").read_text())
+            reviewer.run_once()
+            self.assertEqual(self.status("prd"), tasks.MERGED)
+            self.assertEqual(project.proceed(self.repo, "prd"), ["architecture"])   # ux skipped for this run
+            with self.assertRaises(tasks.TransitionError):
+                project.revise(self.repo, "prd", "too late")    # next phase already started
+
+            architect.run_once()
+            reviewer.run_once()
+            self.assertEqual(project.proceed(self.repo, "architecture"), ["P1"])
+            upstream = ["docs/factory/brief.md", "docs/factory/prd.md", "docs/factory/architecture.md"]
+            self.assertEqual(tasks.get(self.state(), "P1")["inputs"], upstream)
+            planner.run_once()
+            reviewer.run_once()
+            project.proceed(self.repo, "P1")
+            self.assertEqual(tasks.get(self.state(), "P1-a")["inputs"], upstream)
+            for _ in range(10):
+                if tasks.goal_complete(self.state()):
+                    break
+                reviewer.run_once() or coder.run_once()
+        self.assertTrue(tasks.goal_complete(self.state()))
+        self.assertIn("`docs/factory/architecture.md`", (prompts / "P1-b.coder.txt").read_text())
+        integ = Layout(self.repo).integration_wt
+        self.assertEqual((integ / "docs/factory/prd.md").read_text(), "# prd attempt 1\n")   # revised version
+        self.assertTrue((integ / "P1-b.txt").exists())
+        self.assertIn("Documents de phase", project.status_text(self.repo))
+
+    def test_phase_must_write_its_document_and_stay_in_docs(self):
+        project.init(self.repo, "goal.md", self.cfg_path, phases=["analysis"])
+        with mock.patch.dict(os.environ, {"FAKE_NO_ARTIFACT": "1"}):
+            self.sup("analyst").run_once()
+        a = tasks.get(self.state(), "analysis")
+        self.assertEqual(a["status"], tasks.TODO)
+        self.assertIn("docs/factory/brief.md", a["feedback"][-1]["reason"])
+        with mock.patch.dict(os.environ, {"FAKE_OUTSIDE_DOCS": "1"}):
+            self.sup("analyst").run_once()
+        a = tasks.get(self.state(), "analysis")
+        self.assertEqual(a["status"], tasks.TODO)
+        self.assertIn("stray.py", a["feedback"][-1]["reason"])
+        self.assertEqual(len(self.errors(kind="invalid_result", task="analysis")), 2)
+
+    def test_default_run_uses_every_declared_phase_and_rejects_unknown(self):
+        project.init(self.repo, "goal.md", self.cfg_path)
+        self.assertEqual([p["name"] for p in self.state()["phases"]], ["analysis", "prd", "ux", "architecture"])
+        shutil.rmtree(Layout(self.repo).dir)
+        sh(self.repo, "worktree", "prune")
+        with self.assertRaises(config.ConfigError):
+            project.init(self.repo, "goal.md", self.cfg_path, phases=["design"])
+        self.assertFalse(Layout(self.repo).dir.exists())
+
     def test_init_refuses_uncommitted_goal(self):
         (self.repo / "other.md").write_text("x")
         with self.assertRaises(project.ProjectError):
-            project.init(self.repo, "other.md", self.cfg_path)
+            project.init(self.repo, "other.md", self.cfg_path, phases=[])
 
 
 if __name__ == "__main__":

@@ -9,6 +9,8 @@ integration branch, reject sends it back to the doer with your findings.
   open the files, run the tests yourself when relevant. Do not trust the doer's summary.
 - Mechanical checks (if any) already passed; they are a floor, not proof of sufficiency.
 - Judge sufficiency, coherence, maintainability and fidelity to intent, not personal taste.
+- Approved upstream documents (PRD, UX spec, architecture), when listed, are part of the standard:
+  a deviation from them is a finding, unless the doer argues it with evidence.
 
 ## Findings
 
@@ -18,11 +20,24 @@ integration branch, reject sends it back to the doer with your findings.
 - If the doer contested a previous finding with an argument, answer it: accept it, counter
   with a better argument, or maintain it with evidence. Repeating yourself is not an answer.
 
+## For document phases (analysis, prd, ux, architecture…)
+
+The work is a document. Judge it as the input the next phases will rely on:
+- **Fidelity.** It serves the goal spec and the approved upstream documents; nothing contradicts
+  them, nothing out of scope is added.
+- **Completeness.** It covers what its "done when" and its role require (e.g. every acceptance
+  criterion has an FR, every user-facing FR has a journey, every FR maps to a component).
+- **Precision.** A downstream agent can act on it without guessing: testable requirements, explicit
+  interfaces, all UI states. Vague wording on something that matters is a major finding.
+- **Truth.** Claims about the existing repository are correct: check the files it cites.
+Do not reject for style or for choices that are defensible but not yours.
+
 ## For plan tasks
 
 Check that the task list covers the spec, that tasks are cohesive and independently
 verifiable, that dependencies are explicit and correct, and that no two independent
-tasks are likely to edit the same files.
+tasks are likely to edit the same files. When upstream documents are listed, check that every
+in-scope requirement is covered and that tasks follow the architecture's boundaries.
 A task-level `checks` replaces the global checks for that task: reject it unless the global
 checks genuinely cannot apply and the replacement is the strictest command that can.
 

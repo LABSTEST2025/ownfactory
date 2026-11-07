@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 
 from factory.config import Config, Role
-from factory.tasks import effective_checks
+from factory.tasks import effective_checks, is_phase
 
 DOER_CODE_SCHEMA = """{
   "status": "done" | "blocked",
@@ -44,18 +44,29 @@ def _feedback(task: dict) -> str:
     return "\n\n".join(parts)
 
 
+def _inputs(task: dict) -> str:
+    docs = task.get("inputs") or []
+    if not docs:
+        return ""
+    return ("## Approved upstream documents (binding — read them before acting)\n"
+            + "\n".join(f"- `{d}`" for d in docs)
+            + "\nThey were reviewed and validated. Follow them; if one is wrong or contradicts the goal spec, "
+              "report `blocked` with the contradiction instead of silently deviating.")
+
+
 def _header(cfg: Config, role: Role, task: dict) -> str:
     deps = ", ".join(task["depends"]) or "none"
-    return "\n\n".join([
+    return "\n\n".join(p for p in [
         "# CONTRACT\n\n" + cfg.contract_text(cfg.core_contract),
         f"# ROLE ANNEX ({role.name})\n\n" + cfg.contract_text(role.contract),
         "# YOUR TASK",
         f"- Task id: {task['id']} (kind: {task['kind']}, attempt {task['attempt']}/{cfg.max_attempts})\n"
         f"- Goal spec: `{task['spec']}` (path relative to the current directory — read it)\n"
         f"- Dependencies already merged into this branch: {deps}",
+        _inputs(task),
         f"## Description\n{task['desc']}",
         f"## Done when\n{task['done_when']}",
-    ])
+    ] if p)
 
 
 def doer_prompt(cfg: Config, role: Role, task: dict, result_path: str) -> str:
@@ -64,6 +75,9 @@ def doer_prompt(cfg: Config, role: Role, task: dict, result_path: str) -> str:
     checks = f"\n- After you stop, the supervisor runs `{cmd}`; failure sends the task back to you." if cmd else ""
     if task["kind"] == "plan":
         checks = f"\n- Global checks run on every code task without its own `checks`: `{cfg.checks or '(none)'}`."
+    if is_phase(task):
+        checks = (f"\n- Write your document at `{task['artifact']}`. Only files under `{cfg.docs_dir}/` may change: "
+                  "any other change, or a missing or empty document, sends the task back to you.")
     finish = (
         "# HOW TO FINISH\n"
         "- The current directory is your git worktree. Work only here.\n"
@@ -84,6 +98,8 @@ def review_prompt(cfg: Config, role: Role, task: dict, result_path: str, stat: s
     if task["kind"] == "plan":
         sections.append(f"## Global checks\n`{cfg.checks or '(none)'}` — applies to every task without its own `checks`")
         sections.append("## Proposed task list\n```json\n" + json.dumps(task["output"], indent=2, ensure_ascii=False) + "\n```")
+    if is_phase(task):
+        sections.append(f"## Document under review\n`{task['artifact']}` — read it in full, the diff may only show a revision")
     sections.append(f"## Changes since the integration branch\n```\n{stat or '(no file change)'}\n```\n\n```diff\n{diff}\n```")
     sections.append(_feedback(task))
     sections.append(
