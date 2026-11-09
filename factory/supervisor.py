@@ -220,7 +220,9 @@ class Supervisor:
 
         result_path = wt / results.RESULT_FILE
         result_path.unlink(missing_ok=True)
-        prompt = prompts.doer_prompt(self.cfg, self.role, task, str(result_path), tasks.pipeline(self.bb.read()))
+        state = self.bb.read()
+        prompt = prompts.doer_prompt(self.cfg, self.role, task, str(result_path), tasks.pipeline(state),
+                                     tasks.effective_protected(state, self.cfg.protected))
         try:
             _, timed_out = self._run_agent(prompt, task, wt, result_path)
         except ProviderUnavailable as e:
@@ -259,8 +261,9 @@ class Supervisor:
                 self._reject(tid, tasks.IN_PROGRESS, problem)
                 return
         else:
+            protected = tasks.effective_protected(self.bb.read(), self.cfg.protected)
             touched = tasks.protected_violations(gitops.changed_files(wt, self.cfg.integration_branch),
-                                                 self.cfg.protected, task.get("allow_protected", []))
+                                                 protected, task.get("allow_protected", []))
             if touched:
                 msg = ("tu as modifié des fichiers protégés (configuration des checks), que ta tâche n'est pas "
                        "autorisée à changer : " + ", ".join(touched[:20]) + ". Rends-leur leur contenu d'origine "

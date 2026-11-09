@@ -109,6 +109,15 @@ class GuardsTest(unittest.TestCase):
                          ["Makefile", ".github/workflows/ci.yml", "web/eslint.config.js"])
         self.assertEqual(T.protected_violations(changed, protected, ["Makefile", ".github/**"]), ["web/eslint.config.js"])
 
+    def test_paths_granted_to_one_task_are_protected_for_the_others(self):
+        s = T.new_state("g")
+        s["tasks"] += [T.new_task("tooling", "code", "d", "w", "g", allow_protected=["Makefile", "tools/lint.py"]),
+                       T.new_task("cli", "code", "d", "w", "g")]
+        prot = T.effective_protected(s, ("Makefile", ".github/**"))
+        self.assertEqual(prot, ["Makefile", ".github/**", "tools/lint.py"])
+        self.assertEqual(T.protected_violations(["tools/lint.py", "contacts/cli.py"], prot, []), ["tools/lint.py"])
+        self.assertEqual(T.protected_violations(["tools/lint.py"], prot, T.get(s, "tooling")["allow_protected"]), [])
+
     def test_suppressions_ignore_docs_and_lookalikes(self):
         added = [("a.py", 3, "x = 1  # noqa"), ("README.md", 1, "add # noqa"), ("docs/factory/x.txt", 1, "# noqa"),
                  ("b.py", 1, "noqa_count = 0"), ("t.ts", 9, "test.only('x', f)")]

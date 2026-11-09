@@ -64,11 +64,11 @@ def _pipeline(task: dict, steps: list[str]) -> str:
             "later step.")
 
 
-def _guards(cfg: Config, task: dict) -> str:
+def _guards(cfg: Config, task: dict, protected: list[str] | tuple[str, ...]) -> str:
     out = ""
-    if cfg.protected:
+    if protected:
         allowed = task.get("allow_protected") or []
-        out += (f"\n- Protected files (the project's check configuration): {', '.join(f'`{p}`' for p in cfg.protected)}. "
+        out += (f"\n- Protected files (the project's check configuration): {', '.join(f'`{p}`' for p in protected)}. "
                 + (f"Your task may change only these of them: {', '.join(f'`{a}`' for a in allowed)}. "
                    if allowed else "Your task may not change any of them. ")
                 + "Any other change to them sends the task back: fix the code, not the checks.")
@@ -109,7 +109,8 @@ def _header(cfg: Config, role: Role, task: dict, steps: list[str]) -> str:
     ] if p)
 
 
-def doer_prompt(cfg: Config, role: Role, task: dict, result_path: str, steps: list[str]) -> str:
+def doer_prompt(cfg: Config, role: Role, task: dict, result_path: str, steps: list[str],
+                protected: list[str] | tuple[str, ...] = ()) -> str:
     schema = DOER_PLAN_SCHEMA if task["kind"] == "plan" else DOER_CODE_SCHEMA
     cmd = effective_checks(task, cfg.checks)
     checks = (f"\n- Before writing the result file, run `{cmd}` yourself and fix every failure. The supervisor "
@@ -122,7 +123,7 @@ def doer_prompt(cfg: Config, role: Role, task: dict, result_path: str, steps: li
     if task["kind"] == "plan":
         checks = f"\n- Global checks run on every code task without its own `checks`: `{cfg.checks or '(none)'}`."
     if task["kind"] != "plan" and not is_phase(task):
-        checks += _guards(cfg, task)
+        checks += _guards(cfg, task, protected or cfg.protected)
     if is_phase(task):
         checks = (f"\n- Write your document at `{task['artifact']}`. Only files under `{cfg.docs_dir}/` may change: "
                   "any other change, or a missing or empty document, sends the task back to you.")

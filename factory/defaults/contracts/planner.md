@@ -37,6 +37,8 @@ primary input together with the goal spec:
 - **Protected files.** The check configuration (listed in HOW TO FINISH of code tasks) is protected.
   A task that must create or change some of it (the scaffold that sets up the sensors, adding a
   dependency) lists the paths in `allow_protected`. Grant only what the task needs; never to relax a check.
+  Every path granted this way becomes protected for all the other tasks: list there the whole sensor
+  setup (orchestration file, tool configs, custom checker scripts) so later tasks cannot weaken it.
 - **Observable "done when".** Concrete, checkable standards: behavior, tests, constraints
   ("existing behavior preserved", "no new dependency"). Not "code is clean".
 

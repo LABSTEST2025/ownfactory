@@ -88,6 +88,9 @@ La factory l'en empêche mécaniquement :
 - **Chemins protégés** (`[factory] protected`) : la configuration des checks (lefthook, CI, linters,
   seuils…). Une tâche qui en modifie un est renvoyée, sauf si le plan l'y autorise (`allow_protected`,
   jugé par le reviewer du plan et affiché avant `proceed`). Les tâches `final-N` n'ont jamais ce droit.
+  Tout chemin accordé ainsi à une tâche devient protégé pour toutes les autres : les capteurs
+  propres au projet (scripts de vérification, règles d'imports) installés par la tâche de squelette
+  ne peuvent plus être affaiblis ensuite.
 - **Suppressions** (`[factory] suppressions`) : `# noqa`, `# type: ignore`, `eslint-disable`,
   `@ts-ignore`, `nosemgrep`, exclusions de couverture, tests `skip`/`only`… ajoutés par la tâche sont
   détectés dans le diff. `review` (défaut) : listés au reviewer, qui exige une raison écrite à côté ;

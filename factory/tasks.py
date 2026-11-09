@@ -347,6 +347,13 @@ def path_matches(path: str, pattern: str) -> bool:
     return re.fullmatch(regex.replace(".*/", "(?:.*/)?"), path) is not None
 
 
+def effective_protected(state: dict, configured: tuple[str, ...] | list[str]) -> list[str]:
+    """Configured protected paths, plus every path an approved plan let one task create or change:
+    the sensors the scaffold sets up are protected from all the other tasks."""
+    granted = [p for t in state["tasks"] for p in t.get("allow_protected") or []]
+    return list(dict.fromkeys([*configured, *granted]))
+
+
 def protected_violations(changed: list[str], protected: tuple[str, ...] | list[str],
                          allowed: list[str] | tuple[str, ...]) -> list[str]:
     """Changed files that match a protected pattern without being allowed for the task."""
