@@ -73,7 +73,8 @@ def new_state(spec: str, phases: list[dict] | tuple[dict, ...] = (), final_check
 def new_task(task_id: str, kind: str, desc: str, done_when: str, spec: str,
              depends: list[str] | tuple[str, ...] = (), parent: str | None = None,
              checks: str | None = None, artifact: str | None = None,
-             inputs: list[str] | tuple[str, ...] = (), allow_protected: list[str] | tuple[str, ...] = ()) -> dict:
+             inputs: list[str] | tuple[str, ...] = (), allow_protected: list[str] | tuple[str, ...] = (),
+             extra_reviews: list[str] | tuple[str, ...] = ()) -> dict:
     return {
         "id": task_id,
         "kind": kind,
@@ -86,6 +87,7 @@ def new_task(task_id: str, kind: str, desc: str, done_when: str, spec: str,
         "artifact": artifact,       # phase tasks: the document they must write
         "inputs": list(inputs),     # approved upstream documents, binding for this task
         "allow_protected": list(allow_protected),   # protected paths the approved plan lets it change
+        "extra_reviews": list(extra_reviews),       # reviewer roles added by the plan (e.g. security-auditor)
         "status": TODO,
         "attempt": 0,
         "review_failures": 0,
@@ -171,18 +173,47 @@ def claim_work(state: dict, kinds: tuple[str, ...], agent_id: str) -> dict | Non
         if t["kind"] in kinds and t["status"] == TODO and deps_merged(state, t):
             move(state, t, IN_PROGRESS, agent_id, f"tentative {t['attempt'] + 1}")
             t["attempt"] += 1
+            t["reviews_done"] = []      # new work: every review starts over
             _claim(t, agent_id)
             return t
     return None
 
 
-def claim_review(state: dict, kinds: tuple[str, ...], agent_id: str) -> dict | None:
+def review_chain(task: dict, chains: dict[str, tuple[str, ...]]) -> list[str]:
+    """Reviewers of a task, in order: those of its kind, then those the approved plan added."""
+    return list(dict.fromkeys([*chains.get(task["kind"], ()), *(task.get("extra_reviews") or [])]))
+
+
+def next_reviewer(task: dict, chains: dict[str, tuple[str, ...]]) -> str | None:
+    """The reviewer role whose turn it is on this task (None once every review approved)."""
+    done = task.get("reviews_done") or []
+    pending = [r for r in review_chain(task, chains) if r not in done]
+    return pending[0] if pending else None
+
+
+def claim_review(state: dict, kinds: tuple[str, ...], agent_id: str, role: str | None = None,
+                 chains: dict[str, tuple[str, ...]] | None = None) -> dict | None:
+    """Reviewer side: first TO_REVIEW task of a handled kind whose next review is this role's."""
     for t in state["tasks"]:
-        if t["kind"] in kinds and t["status"] == TO_REVIEW:
+        if t["kind"] in kinds and t["status"] == TO_REVIEW and (chains is None or next_reviewer(t, chains) == role):
             move(state, t, REVIEWING, agent_id)
             _claim(t, agent_id)
             return t
     return None
+
+
+def approve_review(state: dict, task: dict, role: str, review: dict, chains: dict[str, tuple[str, ...]],
+                   actor: str) -> bool:
+    """Record one reviewer's approval. True when it was the last review: the task is APPROVED."""
+    task.setdefault("reviews", []).append({"role": role, "attempt": task["attempt"], **review})
+    task["reviews_done"] = [*(task.get("reviews_done") or []), role]
+    task["review"] = review
+    nxt = next_reviewer(task, chains)
+    if nxt:
+        move(state, task, TO_REVIEW, actor, f"approuvée par {role}, revue suivante : {nxt}")
+        return False
+    move(state, task, APPROVED, actor, review["summary"][:200])
+    return True
 
 
 def reject(state: dict, task: dict, actor: str, reason: str, max_attempts: int) -> None:
@@ -246,8 +277,12 @@ def validate_plan_items(items: object) -> list[dict]:
         allow = it.get("allow_protected", [])
         if not isinstance(allow, list) or not all(isinstance(a, str) and a.strip() for a in allow):
             raise PlanError(f"tasks[{i}].allow_protected doit être une liste de chemins ou motifs")
+        reviews = it.get("reviews", [])
+        if not isinstance(reviews, list) or not all(isinstance(r, str) and r.strip() for r in reviews):
+            raise PlanError(f"tasks[{i}].reviews doit être une liste de rôles reviewer")
         out.append({"id": tid, "desc": desc.strip(), "done_when": done.strip(), "depends": list(dict.fromkeys(deps)),
-                    "checks": checks.strip() if checks else None, "allow_protected": [a.strip() for a in allow]})
+                    "checks": checks.strip() if checks else None, "allow_protected": [a.strip() for a in allow],
+                    "reviews": list(dict.fromkeys(r.strip() for r in reviews))})
     graph = {it["id"]: it["depends"] for it in out}
     for tid, deps in graph.items():
         for d in deps:
@@ -315,7 +350,8 @@ def _expand_plan(state: dict, plan: dict, actor: str) -> list[str]:
         deps = [f"{plan['id']}-{d}" for d in it["depends"]]
         state["tasks"].append(new_task(cid, CODE, it["desc"], it["done_when"], plan["spec"], deps,
                                        parent=plan["id"], checks=it.get("checks"), inputs=plan.get("inputs", []),
-                                       allow_protected=it.get("allow_protected", [])))
+                                       allow_protected=it.get("allow_protected", []),
+                                       extra_reviews=it.get("reviews", [])))
         created.append(cid)
     plan["expanded"] = True
     state["events"].append({"at": now_iso(), "task": plan["id"], "from": MERGED, "to": MERGED, "by": actor,

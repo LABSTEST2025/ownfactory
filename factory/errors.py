@@ -26,6 +26,7 @@ KINDS: dict[str, tuple[str, str]] = {
     "invalid_review": ("agent", "le reviewer n'a pas rendu de verdict exploitable : voir le log ; si ça se répète, revoir contrat/factory"),
     "environment": ("environnement", "git, post_worktree ou worktree manquant : corriger la machine ou la config"),
     "rate_limited": ("environnement", "quota ou limite de débit du fournisseur atteint : tâche rendue sans perdre d'essai, superviseur en pause ; attendre la réinitialisation ou changer de provider"),
+    "review_input_failed": ("environnement", "une commande d'entrée du reviewer (ex. ocr) a échoué : la revue a continué sans elle ; vérifier l'outil, sa config et ses secrets (inputs_env_allow)"),
     "provider_unavailable": ("environnement", "la CLI de l'agent est introuvable : installer ou corriger [providers]"),
     "supervisor_crash": ("factory", "bug de la factory : voir la traceback"),
 }

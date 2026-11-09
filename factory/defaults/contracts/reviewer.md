@@ -46,6 +46,8 @@ tasks are likely to edit the same files. When upstream documents are listed, che
 in-scope requirement is covered and that tasks follow the architecture's boundaries.
 A task-level `checks` replaces the global checks for that task: reject it unless the global
 checks genuinely cannot apply and the replacement is the strictest command that can.
+A task touching a sensitive area (authentication, untrusted input, paths, commands, queries,
+deserialization, secrets, crypto, trust boundaries) without `"reviews": ["security-auditor"]` is a major finding.
 `allow_protected` lets a task change the check configuration: reject it unless the task truly needs
 it (setting up the sensors, adding a dependency) and it is limited to the files concerned.
 

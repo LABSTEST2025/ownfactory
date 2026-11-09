@@ -409,6 +409,119 @@ class EndToEndTest(unittest.TestCase):
         out = subprocess.run(["git", "show", "HEAD:P1-a.txt"], cwd=wt, capture_output=True, text=True).stdout
         self.assertEqual(out, "P1-a ATTEMPT 1\n")
 
+    # ---- secrets and review chains ---------------------------------------------
+
+    def test_secrets_reach_neither_agents_nor_checks(self):
+        self.cfg_path.write_text(self.cfg_path.read_text().replace(
+            '\nchecks = "ls *.txt', '\nchecks = "test -z \\"$OPENROUTER_API_KEY$GH_TOKEN\\" && ls *.txt', 1))
+        prompts = self.tmp / "prompts"
+        prompts.mkdir()
+        secrets = {"OPENROUTER_API_KEY": "sk-or", "GH_TOKEN": "ghp", "ANTHROPIC_API_KEY": "sk-ant",
+                   "FAKE_PROMPT_DIR": str(prompts)}
+        with mock.patch.dict(os.environ, secrets):
+            self.start_code()
+            self.sup("coder").run_once()
+        self.assertEqual(self.status("P1-a"), tasks.TO_REVIEW)             # checks saw no secret
+        names = (prompts / "P1-a.coder.env").read_text().split()
+        self.assertNotIn("OPENROUTER_API_KEY", names)
+        self.assertNotIn("GH_TOKEN", names)
+        self.assertNotIn("ANTHROPIC_API_KEY", names)                         # the fake provider allows none
+        self.assertIn("FACTORY_TASK_ID", names)
+
+    def add_security_reviewer(self, chain='["reviewer", "security"]'):
+        text = self.cfg_path.read_text().replace('[reviews]\ncode = ["reviewer"]', f'[reviews]\ncode = {chain}')
+        text += ('\n[roles.security]\nkind = "reviewer"\nworks_on = ["code"]\nprovider = "fake"\n'
+                 'contract = "contracts/reviewer.md"\n')
+        self.cfg_path.write_text(text)
+
+    def test_reviews_run_in_series_and_a_rejection_restarts_them_all(self):
+        self.add_security_reviewer()
+        with mock.patch.dict(os.environ, {"FAKE_REJECT_ROLE": "security"}):
+            self.start_code()
+            coder, reviewer, security = self.sup("coder"), self.sup("reviewer"), self.sup("security")
+            coder.run_once()
+            self.assertFalse(security.run_once())                         # not its turn yet
+            reviewer.run_once()
+            a = tasks.get(self.state(), "P1-a")
+            self.assertEqual((a["status"], a["reviews_done"]), (tasks.TO_REVIEW, ["reviewer"]))
+            self.assertFalse(reviewer.run_once())                         # already approved by reviewer
+            security.run_once()                                           # rejects attempt 1
+            a = tasks.get(self.state(), "P1-a")
+            self.assertEqual((a["status"], a["feedback"][-1]["by"]), (tasks.TODO, "security-1"))
+            coder.run_once()
+            self.assertEqual(tasks.get(self.state(), "P1-a")["reviews_done"], [])   # everything starts over
+            self.assertFalse(security.run_once())
+            reviewer.run_once()
+            security.run_once()
+        a = tasks.get(self.state(), "P1-a")
+        self.assertEqual(a["status"], tasks.MERGED)
+        self.assertEqual([(r["role"], r["attempt"]) for r in a["reviews"]], [("reviewer", 1), ("reviewer", 2), ("security", 2)])
+
+    def test_second_reviewer_sees_the_first_approval(self):
+        self.add_security_reviewer()
+        prompts = self.tmp / "prompts"
+        prompts.mkdir()
+        with mock.patch.dict(os.environ, {"FAKE_REJECT_ROLE": "nobody", "FAKE_PROMPT_DIR": str(prompts)}):
+            self.start_code()
+            self.sup("coder").run_once()
+            self.sup("reviewer").run_once()
+            self.sup("security").run_once()
+        text = (prompts / "P1-a.security.txt").read_text()
+        self.assertIn("Already approved by other reviewers", text)
+        self.assertIn("- reviewer: meets done_when", text)
+        self.assertEqual(self.status("P1-a"), tasks.MERGED)
+
+    def test_plan_adds_the_security_auditor_to_sensitive_tasks_only(self):
+        project.init(self.repo, "goal.md", self.cfg_path, phases=[])
+        with mock.patch.dict(os.environ, {"FAKE_PLAN_REVIEWS": "security-auditor"}):
+            self.sup("planner").run_once()
+        self.sup("reviewer").run_once()
+        self.assertIn("a aura des revues supplémentaires : security-auditor", project.status_text(self.repo))
+        project.proceed(self.repo, "P1")
+        coder, reviewer, auditor = self.sup("coder"), self.sup("reviewer"), self.sup("security-auditor")
+        with mock.patch.dict(os.environ, {"FAKE_REJECT_ROLE": "nobody"}):
+            coder.run_once()
+            reviewer.run_once()
+            self.assertEqual(self.status("P1-a"), tasks.TO_REVIEW)        # waits for the auditor
+            self.assertTrue(auditor.run_once())
+            self.assertEqual(self.status("P1-a"), tasks.MERGED)
+            coder.run_once()
+            reviewer.run_once()
+        self.assertEqual(self.status("P1-b"), tasks.MERGED)              # not sensitive: reviewer only
+        self.assertEqual([r["role"] for r in tasks.get(self.state(), "P1-b")["reviews"]], ["reviewer"])
+
+    def test_plan_citing_an_unknown_reviewer_is_rejected(self):
+        project.init(self.repo, "goal.md", self.cfg_path, phases=[])
+        with mock.patch.dict(os.environ, {"FAKE_PLAN_REVIEWS": "pentester"}):
+            self.sup("planner").run_once()
+        p1 = tasks.get(self.state(), "P1")
+        self.assertEqual(p1["status"], tasks.TODO)
+        self.assertIn("pentester", p1["feedback"][-1]["reason"])
+
+    def test_review_tools_run_before_the_review_with_only_their_secrets(self):
+        self.cfg_path.write_text(self.cfg_path.read_text().replace(
+            'contract = "contracts/reviewer.md"\ntimeout_minutes = 45',
+            'contract = "contracts/reviewer.md"\ntimeout_minutes = 45\n'
+            'inputs = { code = ["test -n \\"$OPENROUTER_API_KEY\\" && test -z \\"$GH_TOKEN\\" && echo \'{\\"comments\\": [\\"race on {base}\\"]}\'", '
+            '"echo boom >&2; exit 3"] }\n'
+            'inputs_env_allow = ["OPENROUTER_API_KEY"]', 1))
+        prompts = self.tmp / "prompts"
+        prompts.mkdir()
+        with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "sk-or", "GH_TOKEN": "ghp",
+                                          "FAKE_PROMPT_DIR": str(prompts), "FAKE_REJECT_ROLE": "nobody"}):
+            self.start_code()
+            self.sup("coder").run_once()
+            self.sup("reviewer").run_once()
+        text = (prompts / "P1-a.reviewer.txt").read_text()
+        self.assertIn("Findings of review tools", text)
+        self.assertIn('{"comments": ["race on factory/integration"]}', text)   # ran with its secret only, {base} filled
+        self.assertIn("FAILED", text)
+        self.assertIn("boom", text)
+        self.assertNotIn("Findings of review tools", (prompts / "P1.reviewer.txt").read_text())   # plan: no inputs
+        [err] = self.errors(kind="review_input_failed")
+        self.assertEqual(err["family"], "environnement")
+        self.assertEqual(self.status("P1-a"), tasks.MERGED)                    # a failing tool never blocks
+
     # ---- provider limits ------------------------------------------------------
 
     def test_provider_limit_hands_tasks_back_without_costing_an_attempt(self):

@@ -13,7 +13,9 @@ FAKE_TASK_CHECKS=<cmd> makes the planner give task `a` its own checks.
 FAKE_TOUCH=<path> makes the coder write that file; FAKE_ALLOW=<path> makes the planner allow task `a`
 to change it; FAKE_SUPPRESS=1 makes the coder add a `# noqa`.
 FAKE_RATE_LIMIT=<role> makes that role stop like a CLI that hit its provider limit (no result file).
-FAKE_PROMPT_DIR=<dir> saves each prompt as <dir>/<task-id>.<role>.txt.
+FAKE_PLAN_REVIEWS=<role,…> makes the planner add those reviewers to task `a`.
+FAKE_REJECT_ROLE=<role> : only that reviewer role rejects, and only the first attempt.
+FAKE_PROMPT_DIR=<dir> saves (with the argv and the environment variable names) each prompt as <dir>/<task-id>.<role>.txt.
 """
 
 import json
@@ -32,6 +34,7 @@ artifact = os.environ.get("FACTORY_ARTIFACT")
 if os.environ.get("FAKE_PROMPT_DIR"):
     Path(os.environ["FAKE_PROMPT_DIR"], f"{task_id}.{role}.txt").write_text(prompt)
     Path(os.environ["FAKE_PROMPT_DIR"], f"{task_id}.{role}.argv").write_text("\n".join(sys.argv[1:]))
+    Path(os.environ["FAKE_PROMPT_DIR"], f"{task_id}.{role}.env").write_text("\n".join(sorted(os.environ)))
 attempt = int(os.environ["FACTORY_ATTEMPT"])
 result = Path(os.environ["FACTORY_RESULT_FILE"])
 
@@ -49,6 +52,8 @@ elif role == "planner":
         {"id": "a", "desc": "create a file", "done_when": "file exists", "depends": []},
         {"id": "b", "desc": "create b file", "done_when": "file exists", "depends": ["a"]},
     ]}
+    if os.environ.get("FAKE_PLAN_REVIEWS"):
+        data["tasks"][0]["reviews"] = os.environ["FAKE_PLAN_REVIEWS"].split(",")
     if os.environ.get("FAKE_ALLOW"):
         data["tasks"][0]["allow_protected"] = [os.environ["FAKE_ALLOW"]]
     if os.environ.get("FAKE_TASK_CHECKS"):
@@ -69,7 +74,10 @@ else:
     if os.environ.get("FAKE_ARTEFACT"):
         Path("__pycache__").mkdir(exist_ok=True)
         Path("__pycache__/x.pyc").write_text("x")
-    reject = os.environ.get("FAKE_ALWAYS_REJECT") or (task_id.endswith("-a") and attempt == 1)
+    if os.environ.get("FAKE_REJECT_ROLE"):
+        reject = role == os.environ["FAKE_REJECT_ROLE"] and attempt == 1
+    else:
+        reject = os.environ.get("FAKE_ALWAYS_REJECT") or (task_id.endswith("-a") and attempt == 1)
     if reject:
         data = {"verdict": "reject", "summary": "not good enough",
                 "findings": [{"severity": "major", "file": f"{task_id}.txt", "issue": "content incomplete", "fix": "redo"}]}

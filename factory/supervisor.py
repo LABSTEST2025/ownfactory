@@ -44,9 +44,10 @@ def rate_limit_message(log_path: Path | None, tail: int = 8) -> str | None:
     return None
 
 
-def run_shell(command: str, cwd: Path, timeout_s: int = 1800) -> tuple[bool, str]:
+def run_shell(command: str, cwd: Path, timeout_s: int = 1800, env: dict[str, str] | None = None) -> tuple[bool, str]:
     try:
-        p = subprocess.run(["bash", "-c", command], cwd=cwd, capture_output=True, text=True, timeout=timeout_s)
+        p = subprocess.run(["bash", "-c", command], cwd=cwd, capture_output=True, text=True, timeout=timeout_s,
+                           env=env)
     except subprocess.TimeoutExpired:
         return False, f"timeout après {timeout_s}s : {command}"
     out = (p.stdout + p.stderr).strip().splitlines()
@@ -68,6 +69,10 @@ class Supervisor:
         self._agent_log: Path | None = None
         self.crashed = False
         self.rate_limited = False
+
+    def _shell(self, command: str, cwd: Path) -> tuple[bool, str]:
+        """Project commands (checks, format, post_worktree) run agent-written code: no secrets for them."""
+        return run_shell(command, cwd, env=config.scrub_env(dict(os.environ), self.cfg.secret_env))
 
     def log(self, msg: str) -> None:
         self._log(f"[{self.agent_id}] {msg}")
@@ -140,7 +145,7 @@ class Supervisor:
             if self._finish_pending_merges():
                 return True
             with self.bb.modify() as s:
-                t = tasks.claim_review(s, self.role.works_on, self.agent_id)
+                t = tasks.claim_review(s, self.role.works_on, self.agent_id, self.role.name, self.cfg.reviews)
                 task = copy.deepcopy(t) if t else None
             if task:
                 self._current, self._task = (task["id"], tasks.REVIEWING), task
@@ -186,7 +191,7 @@ class Supervisor:
 
     def _run_agent(self, prompt: str, task: dict, wt: Path, result_path: Path) -> tuple[int, bool]:
         cmd = self.cfg.agent_command(self.role)
-        env = os.environ | {
+        env = config.scrub_env(dict(os.environ), self.cfg.secret_env, self.cfg.env_allow.get(self.role.provider, ())) | {
             "FACTORY_ROLE": self.role.name,
             "FACTORY_AGENT_ID": self.agent_id,
             "FACTORY_TASK_ID": task["id"],
@@ -246,7 +251,7 @@ class Supervisor:
             self._block(tid, tasks.IN_PROGRESS, f"création du worktree impossible : {e}", "environment")
             return
         if created and self.cfg.post_worktree:
-            ok, out = run_shell(self.cfg.post_worktree, wt)
+            ok, out = self._shell(self.cfg.post_worktree, wt)
             if not ok:
                 self._block(tid, tasks.IN_PROGRESS, f"post_worktree a échoué (environnement) :\n{out}", "environment")
                 return
@@ -275,7 +280,7 @@ class Supervisor:
             gitops.commit_all(wt, f"{tid}: travail interrompu par la limite du fournisseur")
             return
         if self.cfg.format and task["kind"] == tasks.CODE:
-            ok_fmt, out_fmt = run_shell(self.cfg.format, wt)   # deterministic rewrite; failures are left to the checks
+            ok_fmt, out_fmt = self._shell(self.cfg.format, wt)   # deterministic rewrite; failures are left to the checks
             if not ok_fmt:
                 self.log(f"{tid} : formatage en échec (les checks trancheront) — {out_fmt.splitlines()[-1:] or ''}")
         summary = parsed["summary"] if parsed else "travail sans résultat valide"
@@ -289,6 +294,12 @@ class Supervisor:
             self._error("invalid_result", error)
             self._reject(tid, tasks.IN_PROGRESS, f"résultat invalide : {error}")
             return
+        if parsed["status"] == "done" and task["kind"] == tasks.PLAN:
+            problem = self._plan_reviews_problem(parsed["tasks"])
+            if problem:
+                self._error("invalid_result", problem)
+                self._reject(tid, tasks.IN_PROGRESS, problem)
+                return
         if parsed["status"] == "blocked":
             self._block(tid, tasks.IN_PROGRESS, f"bloqué par l'agent : {parsed['blocked_reason']}", "agent_blocked")
             return
@@ -328,7 +339,7 @@ class Supervisor:
                 return
         checks = tasks.effective_checks(task, self.cfg.checks)
         if checks:
-            ok, out = run_shell(checks, wt)
+            ok, out = self._shell(checks, wt)
             gitops.remove_untracked(wt)
             if not ok:
                 self._error("checks_failed", f"`{checks}` :\n{out}")
@@ -344,6 +355,15 @@ class Supervisor:
 
         if self._apply(tid, tasks.IN_PROGRESS, submit):
             self.log(f"{tid} : soumise en revue")
+
+    def _plan_reviews_problem(self, items: list[dict]) -> str | None:
+        """Reviews a plan adds to a task must be reviewer roles that review code."""
+        allowed = sorted(r.name for r in self.cfg.roles.values() if r.kind == "reviewer" and tasks.CODE in r.works_on)
+        bad = sorted({r for it in items for r in it.get("reviews", []) if r not in allowed})
+        if bad:
+            return (f"plan invalide : `reviews` cite des rôles inconnus ou qui ne relisent pas le code : "
+                    f"{', '.join(bad)} (rôles possibles : {', '.join(allowed)})")
+        return None
 
     def _phase_problem(self, task: dict, wt: Path) -> str | None:
         """Mechanical floor of a phase: its document exists, and nothing outside docs_dir changed."""
@@ -366,6 +386,34 @@ class Supervisor:
 
     # ---- reviewer ---------------------------------------------------------
 
+    def _review_inputs(self, task: dict, wt: Path) -> list[dict]:
+        """Run the role's input commands (e.g. a review tool such as ocr) on the task's worktree.
+        Deterministic: they always run, whatever the agent would decide. A failure never blocks the review."""
+        results_ = []
+        env = config.scrub_env(dict(os.environ), self.cfg.secret_env, self.role.inputs_env_allow)
+        limit = max(4000, self.cfg.review_diff_limit // 2)
+        for i, raw in enumerate(self.role.inputs_for(task["kind"]), 1):
+            cmd = raw.replace("{base}", self.cfg.integration_branch)
+            self.log(f"{task['id']} : entrée de revue `{cmd}`")
+            try:
+                p = subprocess.run(["bash", "-c", cmd], cwd=wt, env=env, capture_output=True, text=True,
+                                   timeout=self.role.timeout_minutes * 60)
+                ok, out, err = p.returncode == 0, p.stdout, p.stderr
+            except subprocess.TimeoutExpired:
+                ok, out, err = False, "", f"timeout après {self.role.timeout_minutes} min"
+            self.lay.logs.mkdir(parents=True, exist_ok=True)
+            (self.lay.logs / f"{task['id']}.{self.role.name}.a{task['attempt']}.input{i}.log").write_text(
+                f"$ {cmd}\n=== STDOUT ===\n{out}\n=== STDERR ===\n{err}", encoding="utf-8")
+            if not ok:
+                tail = "\n".join((err or out).strip().splitlines()[-15:])
+                self._error("review_input_failed", f"`{cmd}` :\n{tail}")
+            text = out if ok else "\n".join((err or out).strip().splitlines()[-15:])
+            if len(text) > limit:
+                text = text[:limit] + "\n[... output truncated ...]"
+            results_.append({"command": cmd, "ok": ok, "output": text.strip()})
+        gitops.discard_changes(wt)     # a tool must not leave anything behind in the reviewed tree
+        return results_
+
     def _review(self, task: dict) -> None:
         tid = task["id"]
         wt = self.lay.task_wt(tid)
@@ -375,8 +423,9 @@ class Supervisor:
         result_path = wt / results.RESULT_FILE
         result_path.unlink(missing_ok=True)
         stat, diff = gitops.diff_since(wt, self.cfg.integration_branch)
+        tool_inputs = self._review_inputs(task, wt)
         prompt = prompts.review_prompt(self.cfg, self.role, task, str(result_path), stat, diff,
-                                       tasks.pipeline(self.bb.read()))
+                                       tasks.pipeline(self.bb.read()), tool_inputs)
         try:
             _, timed_out = self._run_agent(prompt, task, wt, result_path)
         except ProviderUnavailable as e:
@@ -408,13 +457,17 @@ class Supervisor:
             self._reject(tid, tasks.REVIEWING, results.format_findings(review))
             return
 
+        last = []
+
         def approve(s: dict, t: dict) -> None:
-            t["review"] = review
-            tasks.move(s, t, tasks.APPROVED, self.agent_id, review["summary"][:200])
+            last.append(tasks.approve_review(s, t, self.role.name, review, self.cfg.reviews, self.agent_id))
 
         if self._apply(tid, tasks.REVIEWING, approve):
-            self.log(f"{tid} : approuvée")
-            self._merge(tid)
+            if last and last[0]:
+                self.log(f"{tid} : approuvée")
+                self._merge(tid)
+            else:
+                self.log(f"{tid} : approuvée par {self.role.name}, revue suivante")
 
     # ---- merge (only the supervisor merges, only approved work) ------------
 
@@ -426,7 +479,7 @@ class Supervisor:
             return True
         integ = self.lay.integration_wt
         try:
-            ok, out = run_shell(cmd, integ)
+            ok, out = self._shell(cmd, integ)
             gitops.remove_untracked(integ)
         except BaseException:
             gitops.reset_to(integ, before)   # never leave an unverified merge behind
@@ -453,7 +506,7 @@ class Supervisor:
                 return False
             cmd, integ = self.cfg.final_checks, self.lay.integration_wt
             self.log(f"checks finaux : `{cmd}`")
-            ok, out = run_shell(cmd, integ)
+            ok, out = self._shell(cmd, integ)
             gitops.remove_untracked(integ)
             if not ok:
                 self._error("final_checks_failed", f"`{cmd}` :\n{out}")

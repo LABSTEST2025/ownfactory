@@ -61,6 +61,50 @@ Le superviseur commite avec `--no-verify` : les hooks git du projet ne se décle
 d'eux-mêmes, il les appelle explicitement. L'agent reçoit la commande et la lance avant de finir ;
 le superviseur la relance ensuite et ne se fie qu'à son code de retour.
 
+### Revues en série
+
+Plusieurs rôles reviewer peuvent relire le même type de tâche, **chacun son tour** :
+
+```toml
+[roles.security]
+kind = "reviewer"
+works_on = ["code"]
+provider = "codex"                 # un autre modèle que l'auteur
+contract = "contracts/security.md"
+
+[reviews]
+code = ["reviewer", "security"]    # défaut : tous les reviewers du type, dans l'ordre de déclaration
+```
+
+Le plan peut **ajouter** des relecteurs à une tâche (`"reviews": ["security-auditor"]`) : c'est
+ainsi que les tâches sensibles passent par l'auditeur de sécurité (rôle `security-auditor`, skill
+[security-audit](https://github.com/cloudflare/security-audit-skill) de Cloudflare, MIT), sans payer
+un audit sur chaque tâche. Le reviewer du plan vérifie qu'aucune tâche sensible n'est oubliée.
+
+Un relecteur peut recevoir la sortie d'**outils de revue** lancés par le superviseur avant lui
+(`inputs`, par type de tâche). Exemple avec [Open Code Review](https://open-codereview.ai) :
+
+```toml
+[roles.reviewer]
+inputs = { code = ["ocr review --from {base} --to HEAD --format json --audience agent"] }
+inputs_env_allow = ["OPENROUTER_API_KEY"]   # seuls secrets transmis à ces commandes
+```
+
+L'outil tourne à chaque revue, quoi que l'agent décide ; le reviewer confirme ou écarte chacune de
+ses remarques. Un échec de l'outil n'arrête pas la revue (erreur `review_input_failed`).
+
+Une tâche n'est mergée qu'une fois approuvée par tous. Un rejet la renvoie à son auteur, et sa
+tentative suivante repasse **toutes** les revues (le code a changé). Chaque relecteur voit les
+approbations précédentes de la même tentative, comme contexte.
+
+### Secrets
+
+Les variables secrètes (`*_API_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `AWS_*`, `OPENROUTER_*`…,
+voir `secret_env`) sont retirées de l'environnement des agents **et des checks**, qui exécutent du
+code écrit par les agents. Chaque provider ne garde que celles dont sa CLI a besoin (`env_allow`,
+ex. `CLAUDE_CODE_OAUTH_TOKEN` pour claude). Les agents tournent sous votre compte : un secret stocké
+dans un fichier de votre home reste lisible, préférez un gestionnaire de secrets.
+
 ### De l'architecture aux capteurs
 
 Avec la phase `architecture`, les capteurs du projet découlent de la conception :

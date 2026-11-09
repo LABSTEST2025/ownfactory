@@ -173,6 +173,8 @@ def status_text(root: Path) -> str:
         for it in overrides:
             lines.append(f"  ⚠ {it['id']} remplace les checks globaux par : {it['checks']}")
         for it in t["output"] or []:
+            if it.get("reviews"):
+                lines.append(f"  ⚠ {it['id']} aura des revues supplémentaires : {', '.join(it['reviews'])}")
             if it.get("allow_protected"):
                 lines.append(f"  ⚠ {it['id']} pourra modifier des fichiers protégés : {', '.join(it['allow_protected'])}")
     for t in s["tasks"]:

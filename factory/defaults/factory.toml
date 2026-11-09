@@ -7,6 +7,12 @@ integration_branch = "factory/integration"
 core_contract = "contracts/CORE.md"
 max_attempts = 3            # tentatives d'un doer (et revues invalides) avant BLOCKED : circuit breaker
 lease_minutes = 120         # une tâche réclamée depuis plus longtemps est rendue (agent crashé)
+# Variables secrètes retirées de l'environnement des agents ET des checks (qui exécutent du code écrit
+# par les agents : un test pourrait afficher l'environnement). Chaque provider garde les siennes
+# (`env_allow`). Défaut : *_API_KEY, *_TOKEN, *_SECRET, *_PASSWORD, AWS_*, OPENROUTER_*, ANTHROPIC_*,
+# OPENAI_*… Les agents tournent sous votre compte : les secrets stockés dans des FICHIERS de votre
+# home restent lisibles ; préférez un gestionnaire de secrets (ex. `api_key_cmd` d'ocr).
+# secret_env = ["*_API_KEY", "*_TOKEN", "*_SECRET", "*_PASSWORD", "AWS_*"]
 rate_limit_pause_minutes = 15   # quota/limite du fournisseur : tâche rendue sans perdre d'essai, puis pause
 # Checks mécaniques : les capteurs sont DÉFINIS DANS LE PROJET (ruff, eslint, pyright, tsc, pytest,
 # vitest, semgrep, dependency-cruiser, jscpd…, orchestrés par lefthook ou un Makefile) ; la factory
@@ -111,10 +117,12 @@ required_markers = ["verification", "import-rules"]   # sections vérifiées par
 # est le worktree de la tâche. Vérifiez les options selon votre version de CLI.
 [providers.claude]
 command = ["claude", "-p", "--permission-mode", "auto"]
+env_allow = ["ANTHROPIC_*", "CLAUDE_CODE_OAUTH_TOKEN"]   # secrets dont la CLI claude a besoin
 skills_flag = "--plugin-dir"   # option qui charge UN dossier de skill pour la session (répétée par skill)
 
 [providers.codex]
 command = ["codex", "exec", "--sandbox", "workspace-write", "-"]
+env_allow = ["OPENAI_*", "CODEX_*"]
 
 # kind     : "doer" (produit) ou "reviewer" (juge)
 # works_on : types de tâches traités (les phases déclarées, "plan", "code")
@@ -178,6 +186,24 @@ works_on = ["analysis", "prd", "ux", "architecture", "plan", "code"]
 provider = "claude"          # mettre "codex" pour un relecteur d'un autre fournisseur que le doer
 contract = "contracts/reviewer.md"
 timeout_minutes = 45
+# Outils de revue lancés par le superviseur AVANT la revue, par type de tâche ; leur sortie est
+# montrée au reviewer, qui confirme ou écarte chaque remarque ({base} = branche d'intégration).
+# Ils ne reçoivent que les secrets listés dans inputs_env_allow. Ex. avec Open Code Review :
+# inputs = { code = ["ocr review --from {base} --to HEAD --format json --audience agent"] }
+# inputs_env_allow = ["OPENROUTER_API_KEY"]
+
+[roles.security-auditor]       # posture d'attaquant ; ne relit que les tâches marquées sensibles par le plan
+kind = "reviewer"
+works_on = ["code"]
+provider = "claude"            # un autre provider donne un autre regard
+contract = "contracts/security-auditor.md"
+skills = ["skills/security-audit"]
+timeout_minutes = 60
+
+# Chaîne de revue par type de tâche (défaut : tous les reviewers du type, dans l'ordre). Le code n'est
+# relu que par `reviewer` ; le plan ajoute `security-auditor` aux tâches sensibles ("reviews").
+[reviews]
+code = ["reviewer"]
 
 # Nombre de superviseurs lancés par `factory up`, par rôle.
 [pool]
@@ -188,3 +214,4 @@ architect = 1
 planner = 1
 coder = 2
 reviewer = 1
+security-auditor = 1

@@ -120,5 +120,56 @@ class SkillsConfigTest(unittest.TestCase):
                 config.load(self.path)
 
 
+class ReviewChainAndEnvTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        shutil.copytree(config.DEFAULTS_DIR, self.tmp / "cfg")
+        self.path = self.tmp / "cfg" / "factory.toml"
+        self.text = self.path.read_text().replace('[reviews]\ncode = ["reviewer"]\n', '') + ('\n[roles.security]\nkind = "reviewer"\nworks_on = ["code"]\n'
+                                             'provider = "claude"\ncontract = "contracts/reviewer.md"\n')
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def load(self, extra=""):
+        self.path.write_text(self.text + extra)
+        return config.load(self.path)
+
+    def test_default_chain_is_every_covering_reviewer_in_order(self):
+        cfg = self.load()
+        self.assertEqual(cfg.reviews["code"], ("reviewer", "security-auditor", "security"))
+        self.assertEqual(cfg.reviews["plan"], ("reviewer",))
+        self.assertEqual(self.load('\n[reviews]\ncode = ["security"]\n').reviews["code"], ("security",))
+
+    def test_invalid_chains(self):
+        for extra in ('\n[reviews]\nplan = ["security"]\n',          # security does not review plans
+                      '\n[reviews]\ncode = []\n',
+                      '\n[reviews]\ncode = ["reviewer", "reviewer"]\n',
+                      '\n[reviews]\nnope = ["reviewer"]\n'):
+            with self.subTest(extra=extra), self.assertRaises(config.ConfigError):
+                self.load(extra)
+
+    def test_role_inputs(self):
+        cfg = self.load()
+        self.assertEqual(cfg.roles["reviewer"].inputs_for("code"), ())
+        text = self.text.replace('contract = "contracts/reviewer.md"\ntimeout_minutes = 45',
+                                 'contract = "contracts/reviewer.md"\ntimeout_minutes = 45\ninputs = { code = ["ocr review"] }', 1)
+        self.path.write_text(text)
+        self.assertEqual(config.load(self.path).roles["reviewer"].inputs_for("code"), ("ocr review",))
+        for bad in ('inputs = { nope = ["x"] }', 'inputs = { code = "x" }'):
+            self.path.write_text(self.text.replace('contract = "contracts/reviewer.md"\ntimeout_minutes = 45',
+                                                   'contract = "contracts/reviewer.md"\ntimeout_minutes = 45\n' + bad, 1))
+            with self.subTest(bad=bad), self.assertRaises(config.ConfigError):
+                config.load(self.path)
+
+    def test_scrub_env(self):
+        cfg = self.load()
+        env = {"PATH": "/bin", "OPENROUTER_API_KEY": "x", "GH_TOKEN": "y", "CLAUDE_CODE_OAUTH_TOKEN": "z",
+               "ANTHROPIC_API_KEY": "w", "AWS_SECRET_ACCESS_KEY": "v", "db_password": "u"}
+        self.assertEqual(config.scrub_env(env, cfg.secret_env), {"PATH": "/bin"})
+        self.assertEqual(config.scrub_env(env, cfg.secret_env, cfg.env_allow["claude"]),
+                         {"PATH": "/bin", "CLAUDE_CODE_OAUTH_TOKEN": "z", "ANTHROPIC_API_KEY": "w"})
+
+
 if __name__ == "__main__":
     unittest.main()

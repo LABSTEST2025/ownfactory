@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import re
 import shutil
 import tomllib
@@ -15,6 +16,18 @@ PHASE_NAME = re.compile(r"^[a-z][a-z0-9-]{0,20}$")
 ROLE_KINDS = ("doer", "reviewer")
 TRIGGERS = ("manual", "auto")
 SUPPRESSION_MODES = ("review", "reject", "off")
+# Environment variables that hold secrets: never handed to agents nor to the checks (which run code
+# written by agents). A provider keeps the ones its own CLI needs (`env_allow`).
+DEFAULT_SECRET_ENV = ["*_API_KEY", "*_API_KEYS", "*_TOKEN", "*_SECRET", "*_SECRET_*", "*_PASSWORD", "*_CREDENTIALS",
+                      "AWS_*", "OPENROUTER_*", "ANTHROPIC_*", "OPENAI_*", "GEMINI_*", "GOOGLE_API_*"]
+
+
+def scrub_env(env: dict[str, str], deny: tuple[str, ...] | list[str],
+              allow: tuple[str, ...] | list[str] = ()) -> dict[str, str]:
+    """`env` without the variables matching a `deny` pattern, except those matching an `allow` one."""
+    def hit(name: str, patterns) -> bool:
+        return any(fnmatch.fnmatchcase(name.upper(), p.upper()) for p in patterns)
+    return {k: v for k, v in env.items() if not hit(k, deny) or hit(k, allow)}
 
 
 class ConfigError(Exception):
@@ -30,6 +43,13 @@ class Role:
     contract: str
     timeout_minutes: int
     skills: tuple[str, ...] = ()    # skill folders (each with a SKILL.md), relative to the config
+    # reviewer only: commands run by the supervisor before the review, per task kind; their output is
+    # shown to the reviewer ({base} = integration branch). They get only the secrets in inputs_env_allow.
+    inputs: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    inputs_env_allow: tuple[str, ...] = ()
+
+    def inputs_for(self, kind: str) -> tuple[str, ...]:
+        return dict(self.inputs).get(kind, ())
 
 
 @dataclass(frozen=True)
@@ -63,8 +83,11 @@ class Config:
     docs_dir: str
     phases: dict[str, Phase]    # declaration order = pipeline order
     providers: dict[str, list[str]]
+    env_allow: dict[str, tuple[str, ...]]   # provider -> secret variables its CLI needs
+    secret_env: tuple[str, ...]             # variables removed from the agents' and checks' environment
     skills_flags: dict[str, str]    # provider -> CLI flag that loads one skill folder (e.g. --plugin-dir)
     roles: dict[str, Role]
+    reviews: dict[str, tuple[str, ...]]   # task kind -> reviewer roles that must approve, in order
     skills_setup: dict[str, str]    # skill folder -> install command, run by `init` in the frozen copy
     pool: dict[str, int]
 
@@ -128,11 +151,16 @@ def load(path: Path) -> Config:
 
     providers: dict[str, list[str]] = {}
     skills_flags: dict[str, str] = {}
+    env_allow: dict[str, tuple[str, ...]] = {}
     for name, p in providers_raw.items():
         cmd = p.get("command")
         _require(isinstance(cmd, list) and cmd and all(isinstance(c, str) and c for c in cmd),
                  f"providers.{name}.command doit être une liste de chaînes non vide")
         providers[name] = list(cmd)
+        allow = p.get("env_allow", [])
+        _require(isinstance(allow, list) and all(isinstance(a, str) and a for a in allow),
+                 f"providers.{name}.env_allow doit être une liste de noms ou motifs de variables")
+        env_allow[name] = tuple(allow)
         flag = p.get("skills_flag")
         if flag is not None:
             _require(isinstance(flag, str) and flag.startswith("-"), f"providers.{name}.skills_flag doit être une option, ex. \"--plugin-dir\"")
@@ -175,11 +203,36 @@ def load(path: Path) -> Config:
         skills = tuple(_safe_rel(x.rstrip("/"), f"roles.{name}.skills") for x in skills)
         _require(not skills or provider in skills_flags,
                  f"roles.{name}.skills : le provider {provider!r} n'a pas de skills_flag (il ne sait pas charger de skill)")
-        roles[name] = Role(name, kind, works_on, provider, contract, timeout, skills)
+        inputs_raw = r.get("inputs", {})
+        _require(isinstance(inputs_raw, dict), f"roles.{name}.inputs doit associer un type de tâche à des commandes")
+        _require(not inputs_raw or kind == "reviewer", f"roles.{name}.inputs : réservé aux rôles reviewer")
+        for k, cmds in inputs_raw.items():
+            _require(k in works_on, f"roles.{name}.inputs.{k} : le rôle ne relit pas les tâches {k!r}")
+            _require(isinstance(cmds, list) and all(isinstance(c, str) and c.strip() for c in cmds),
+                     f"roles.{name}.inputs.{k} doit être une liste de commandes")
+        inputs = tuple((k, tuple(v)) for k, v in inputs_raw.items())
+        in_allow = r.get("inputs_env_allow", [])
+        _require(isinstance(in_allow, list) and all(isinstance(a, str) and a for a in in_allow),
+                 f"roles.{name}.inputs_env_allow doit être une liste de noms ou motifs de variables")
+        roles[name] = Role(name, kind, works_on, provider, contract, timeout, skills, inputs, tuple(in_allow))
 
     for kind in task_kinds:
         _require(any(r.kind == "doer" and kind in r.works_on for r in roles.values()), f"aucun rôle doer ne traite les tâches {kind!r}")
         _require(any(r.kind == "reviewer" and kind in r.works_on for r in roles.values()), f"aucun rôle reviewer ne relit les tâches {kind!r}")
+
+    reviews_raw = data.get("reviews", {})
+    _require(isinstance(reviews_raw, dict), "[reviews] doit associer un type de tâche à une liste de rôles reviewer")
+    reviews: dict[str, tuple[str, ...]] = {}
+    for kind in task_kinds:
+        covering = [r.name for r in roles.values() if r.kind == "reviewer" and kind in r.works_on]
+        chain = reviews_raw.get(kind, covering)
+        _require(isinstance(chain, list) and chain and all(isinstance(c, str) for c in chain)
+                 and len(set(chain)) == len(chain), f"reviews.{kind} doit être une liste non vide de rôles distincts")
+        for name in chain:
+            _require(name in covering, f"reviews.{kind} : {name!r} n'est pas un rôle reviewer qui relit les tâches {kind!r}")
+        reviews[kind] = tuple(chain)
+    unknown = set(reviews_raw) - set(task_kinds)
+    _require(not unknown, f"[reviews] : type(s) de tâche inconnu(s) : {', '.join(sorted(unknown))}")
 
     skills_setup = data.get("skills_setup", {})
     used = {s for r in roles.values() for s in r.skills}
@@ -193,6 +246,10 @@ def load(path: Path) -> Config:
         _require(name in roles, f"pool.{name} : rôle inconnu")
         _require(isinstance(n, int) and n >= 0, f"pool.{name} doit être un entier >= 0")
 
+    secret_env = f.get("secret_env", DEFAULT_SECRET_ENV)
+    _require(isinstance(secret_env, list) and all(isinstance(x, str) and x for x in secret_env),
+             "factory.secret_env doit être une liste de noms ou motifs de variables")
+    secret_env = tuple(secret_env)
     protected = f.get("protected", [])
     _require(isinstance(protected, list) and all(isinstance(x, str) and x.strip() for x in protected),
              "factory.protected doit être une liste de chemins ou motifs")
@@ -222,8 +279,11 @@ def load(path: Path) -> Config:
         docs_dir=docs_dir,
         phases=phases,
         providers=providers,
+        env_allow=env_allow,
+        secret_env=secret_env,
         skills_flags=skills_flags,
         roles=roles,
+        reviews=reviews,
         skills_setup=skills_setup,
         pool=pool,
     )
