@@ -7,6 +7,7 @@ integration_branch = "factory/integration"
 core_contract = "contracts/CORE.md"
 max_attempts = 3            # tentatives d'un doer (et revues invalides) avant BLOCKED : circuit breaker
 lease_minutes = 120         # une tâche réclamée depuis plus longtemps est rendue (agent crashé)
+rate_limit_pause_minutes = 15   # quota/limite du fournisseur : tâche rendue sans perdre d'essai, puis pause
 # Checks mécaniques : les capteurs sont DÉFINIS DANS LE PROJET (ruff, eslint, pyright, tsc, pytest,
 # vitest, semgrep, dependency-cruiser, jscpd…, orchestrés par lefthook ou un Makefile) ; la factory
 # ne connaît que les commandes. Le superviseur commite avec --no-verify : les hooks git du projet ne

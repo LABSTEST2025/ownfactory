@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import os
+import re
 import signal
 import subprocess
 import time
@@ -24,6 +25,23 @@ from factory.state import Blackboard, file_lock
 
 class ProviderUnavailable(Exception):
     pass
+
+
+# Last lines of an agent CLI that stopped because of its provider, not because of the task.
+RATE_LIMIT = re.compile(r"hit your .{0,40}limit|usage limit|rate.?limit|too many requests|\b429\b|overloaded|"
+                        r"quota (exceeded|reached)|insufficient.{0,20}(credit|quota)", re.I)
+
+
+def rate_limit_message(log_path: Path | None, tail: int = 8) -> str | None:
+    """The agent's output line that says it hit a provider limit, if its last lines contain one."""
+    if not log_path or not log_path.exists():
+        return None
+    text = log_path.read_text(encoding="utf-8", errors="replace")
+    output = text.split("=== OUTPUT ===", 1)[-1]
+    for line in reversed([l for l in output.splitlines() if l.strip()][-tail:]):
+        if RATE_LIMIT.search(line):
+            return line.strip()[:300]
+    return None
 
 
 def run_shell(command: str, cwd: Path, timeout_s: int = 1800) -> tuple[bool, str]:
@@ -49,6 +67,7 @@ class Supervisor:
         self._task: dict | None = None
         self._agent_log: Path | None = None
         self.crashed = False
+        self.rate_limited = False
 
     def log(self, msg: str) -> None:
         self._log(f"[{self.agent_id}] {msg}")
@@ -63,6 +82,9 @@ class Supervisor:
                 return
             if not self.run_once():
                 time.sleep(poll_s)
+            if self.rate_limited:
+                self.log(f"limite du fournisseur atteinte : pause de {self.cfg.rate_limit_pause_minutes} min")
+                time.sleep(self.cfg.rate_limit_pause_minutes * 60)
 
     def run_once(self) -> bool:
         """Process at most one unit of work. Returns False when there was nothing to do.
@@ -71,6 +93,7 @@ class Supervisor:
         back (counted as an attempt, so a crash loop still ends in BLOCKED) and the loop goes on.
         """
         self._current, self._task, self._agent_log, self.crashed = None, None, None, False
+        self.rate_limited = False
         try:
             return self._run_once()
         except Exception as e:  # noqa: BLE001 — the supervisor must survive its own bugs
@@ -192,13 +215,25 @@ class Supervisor:
                 proc.wait()
                 return -9, True
 
-    def _undo_claim(self, tid: str, expected: str, back: str) -> None:
+    def _undo_claim(self, tid: str, expected: str, back: str, note: str = "CLI de l'agent indisponible") -> None:
+        """Hand the task back as if it had not been claimed: no attempt, no review failure is counted."""
         def fn(s: dict, t: dict) -> None:
             if back == tasks.TODO:
                 t["attempt"] -= 1
-            tasks.move(s, t, back, self.agent_id, "CLI de l'agent indisponible")
+            tasks.move(s, t, back, self.agent_id, note)
 
         self._apply(tid, expected, fn)
+
+    def _hand_back_if_rate_limited(self, tid: str, expected: str, back: str) -> bool:
+        """The agent produced no usable result because its provider refused: not the task's fault."""
+        line = rate_limit_message(self._agent_log)
+        if not line:
+            return False
+        self.rate_limited = True
+        self.log(f"{tid} : limite du fournisseur — {line}")
+        self._error("rate_limited", line)
+        self._undo_claim(tid, expected, back, f"limite du fournisseur : {line[:150]}")
+        return True
 
     # ---- doer -------------------------------------------------------------
 
@@ -236,6 +271,9 @@ class Supervisor:
         except results.ResultError as e:
             error = str(e)
         result_path.unlink(missing_ok=True)
+        if error and not timed_out and self._hand_back_if_rate_limited(tid, tasks.IN_PROGRESS, tasks.TODO):
+            gitops.commit_all(wt, f"{tid}: travail interrompu par la limite du fournisseur")
+            return
         if self.cfg.format and task["kind"] == tasks.CODE:
             ok_fmt, out_fmt = run_shell(self.cfg.format, wt)   # deterministic rewrite; failures are left to the checks
             if not ok_fmt:
@@ -274,8 +312,14 @@ class Supervisor:
                 return
         suppressions = []
         if task["kind"] == tasks.CODE and self.cfg.suppressions != "off":
-            suppressions = tasks.find_suppressions(gitops.added_lines(wt, self.cfg.integration_branch),
-                                                   (self.cfg.docs_dir,))
+            added = gitops.added_lines(wt, self.cfg.integration_branch)
+            sources = {}
+            for path in {p for p, _, _ in added if p.endswith(".py")}:
+                try:
+                    sources[path] = (wt / path).read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError):
+                    pass
+            suppressions = tasks.find_suppressions(added, (self.cfg.docs_dir,), sources)
             if suppressions and self.cfg.suppressions == "reject":
                 msg = ("suppressions interdites dans ce projet (elles font taire un capteur ou un test) ; corrige "
                        "la cause au lieu de les ajouter :\n" + tasks.format_suppressions(suppressions))
@@ -346,6 +390,9 @@ class Supervisor:
         except results.ResultError as e:
             error = str(e)
         result_path.unlink(missing_ok=True)
+        if error and not timed_out and self._hand_back_if_rate_limited(tid, tasks.REVIEWING, tasks.TO_REVIEW):
+            gitops.discard_changes(wt)
+            return
         if gitops.has_tracked_changes(wt):
             error = "le reviewer a modifié des fichiers suivis (modifications annulées)"
         gitops.discard_changes(wt)  # also drops artefacts of the reviewer's own test runs

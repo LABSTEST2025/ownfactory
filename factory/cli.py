@@ -44,7 +44,7 @@ def cmd_agent(a: argparse.Namespace) -> int:
     sup = Supervisor(_root(a.root), a.role, a.id or f"{a.role}-1")
     if a.once:
         did = sup.run_once()
-        return 4 if sup.crashed else (0 if did else 3)
+        return 4 if sup.crashed else 5 if sup.rate_limited else (0 if did else 3)
     sup.run_forever(poll_s=a.poll)
     return 0
 
@@ -165,7 +165,9 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("agent", help="lancer un superviseur pour un rôle")
     s.add_argument("role")
     s.add_argument("--id", help="identifiant de l'agent (défaut : <rôle>-1)")
-    s.add_argument("--once", action="store_true", help="traiter au plus une tâche puis sortir (code 3 : rien à faire, 4 : erreur interne)")
+    s.add_argument("--once", action="store_true",
+                   help="traiter au plus une tâche puis sortir (code 3 : rien à faire, 4 : erreur interne, "
+                        "5 : limite du fournisseur atteinte)")
     s.add_argument("--poll", type=float, default=15, help="intervalle d'attente en secondes")
     s.set_defaults(fn=cmd_agent)
 

@@ -56,6 +56,7 @@ class Config:
     format: str                 # applied by the supervisor before committing a code task ("" = off)
     protected: tuple[str, ...]  # check configuration a task may only change if the plan allows it
     suppressions: str           # added noqa/ts-ignore/skip…: "review" (reviewer demands a reason), "reject", "off"
+    rate_limit_pause_minutes: int   # pause of a supervisor whose agent hit its provider's limit
     post_worktree: str
     review_diff_limit: int
     plan_to_code: str
@@ -214,6 +215,7 @@ def load(path: Path) -> Config:
         format=f.get("format", ""),
         protected=protected,
         suppressions=suppressions,
+        rate_limit_pause_minutes=f.get("rate_limit_pause_minutes", 15),
         post_worktree=f.get("post_worktree", ""),
         review_diff_limit=f.get("review_diff_limit", 60000),
         plan_to_code=trigger,
@@ -228,6 +230,8 @@ def load(path: Path) -> Config:
     _require(bool(cfg.integration_branch), "factory.integration_branch est vide")
     _require(isinstance(cfg.max_attempts, int) and cfg.max_attempts >= 1, "factory.max_attempts doit être >= 1")
     _require(isinstance(cfg.lease_minutes, int) and cfg.lease_minutes >= 1, "factory.lease_minutes doit être >= 1")
+    _require(isinstance(cfg.rate_limit_pause_minutes, int) and cfg.rate_limit_pause_minutes >= 1,
+             "factory.rate_limit_pause_minutes doit être >= 1")
     for rel in cfg.referenced_files():
         _require((cfg.base_dir / rel).is_file(), f"fichier de contrat introuvable : {cfg.base_dir / rel}")
     for rel in cfg.referenced_dirs():

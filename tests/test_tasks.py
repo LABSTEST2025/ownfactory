@@ -1,4 +1,5 @@
 import unittest
+from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
 from factory import tasks as T
@@ -123,6 +124,40 @@ class GuardsTest(unittest.TestCase):
                  ("b.py", 1, "noqa_count = 0"), ("t.ts", 9, "test.only('x', f)")]
         found = T.find_suppressions(added, ("docs/factory",))
         self.assertEqual([(f["file"], f["marker"]) for f in found], [("a.py", "noqa"), ("t.ts", "focused test (.only)")])
+
+
+class SuppressionStringsTest(unittest.TestCase):
+    def test_markers_in_python_strings_and_docstrings_are_ignored(self):
+        src = ('"""Runner.\n\nLines carrying ``# pragma: no cover`` are excluded.\n"""\n'
+               'PRAGMA = "# pragma: no cover"\n'
+               'x = 1  # noqa: E501\n'
+               '@pytest.mark.skip(reason="flaky")\n'
+               'def t(): pass\n')
+        added = [("r.py", i + 1, l) for i, l in enumerate(src.splitlines())]
+        found = T.find_suppressions(added, (), {"r.py": src})
+        self.assertEqual([(f["line"], f["marker"]) for f in found], [(6, "noqa"), (7, "skipped test")])
+
+    def test_markers_in_other_languages_strings_are_ignored(self):
+        added = [("a.ts", 1, 'const s = "eslint-disable";'), ("a.ts", 2, "// eslint-disable-next-line"),
+                 ("a.ts", 3, "const t = `@ts-ignore`;")]
+        self.assertEqual([f["line"] for f in T.find_suppressions(added)], [2])
+
+    def test_untokenizable_python_falls_back_to_the_line(self):
+        found = T.find_suppressions([("b.py", 1, "x = (  # noqa")], (), {"b.py": "x = (  # noqa\n"})
+        self.assertEqual([f["marker"] for f in found], ["noqa"])
+
+
+class RateLimitTest(unittest.TestCase):
+    def test_detects_provider_limits_in_the_last_output_lines_only(self):
+        import tempfile
+        from factory.supervisor import rate_limit_message
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "a.log"
+            log.write_text("=== PROMPT ===\nimplement a rate limiter\n=== OUTPUT ===\nYou've hit your 5-hour limit\n")
+            self.assertEqual(rate_limit_message(log), "You've hit your 5-hour limit")
+            log.write_text("=== PROMPT ===\nhandle HTTP 429 rate limit\n=== OUTPUT ===\nTraceback: KeyError\n")
+            self.assertIsNone(rate_limit_message(log))      # the prompt talking about limits does not count
+            self.assertIsNone(rate_limit_message(Path(d) / "missing.log"))
 
 
 class FinalChecksTest(unittest.TestCase):

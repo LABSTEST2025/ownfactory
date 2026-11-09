@@ -7,7 +7,9 @@ make a task jump from TODO to MERGED.
 
 from __future__ import annotations
 
+import io
 import re
+import tokenize
 from fnmatch import fnmatchcase
 from pathlib import PurePosixPath
 from datetime import datetime, timedelta, timezone
@@ -381,14 +383,51 @@ SUPPRESSIONS = [
 _SUPPRESSIONS = [(name, re.compile(rx)) for name, rx in SUPPRESSIONS]
 
 
-def find_suppressions(added: list[tuple[str, int, str]], skip_dirs: tuple[str, ...] = ()) -> list[dict]:
-    """Suppression markers among added lines (file, line number, text). Docs are ignored."""
-    found = []
+_STRING_TOKENS = {tokenize.STRING, *(getattr(tokenize, n) for n in ("FSTRING_START", "FSTRING_MIDDLE",
+                                                                      "FSTRING_END") if hasattr(tokenize, n))}
+_QUOTED = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|`(?:\\.|[^`\\])*`')
+
+
+def python_code_lines(source: str) -> dict[int, str] | None:
+    """Per line (1-based), the Python source with every string literal (docstrings included) blanked out.
+    None if the source does not tokenize."""
+    lines = source.splitlines()
+    blank = [list(l) for l in lines]
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(source).readline):
+            if tok.type not in _STRING_TOKENS:
+                continue
+            (r1, c1), (r2, c2) = tok.start, tok.end
+            for r in range(r1, r2 + 1):
+                if r - 1 >= len(blank):
+                    break
+                row = blank[r - 1]
+                start = c1 if r == r1 else 0
+                end = c2 if r == r2 else len(row)
+                row[start:end] = " " * (end - start)
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        return None
+    return {i + 1: "".join(row) for i, row in enumerate(blank)}
+
+
+def find_suppressions(added: list[tuple[str, int, str]], skip_dirs: tuple[str, ...] = (),
+                      sources: dict[str, str] | None = None) -> list[dict]:
+    """Suppression markers among added lines (file, line number, text). Docs are ignored, and so are
+    string literals: a checker that handles `# pragma: no cover` is not excluding coverage. `sources`
+    maps a path to its full content, so Python strings spanning several lines are recognised too."""
+    found, code_by_file = [], {}
     for path, line, text in added:
         if path.endswith(".md") or any(PurePosixPath(path).is_relative_to(d) for d in skip_dirs):
             continue
+        if path.endswith(".py") and sources and path in sources:
+            if path not in code_by_file:
+                code_by_file[path] = python_code_lines(sources[path])
+            code = code_by_file[path]
+            scanned = code.get(line, "") if code is not None else _QUOTED.sub("", text)
+        else:
+            scanned = _QUOTED.sub("", text)
         for name, rx in _SUPPRESSIONS:
-            if rx.search(text):
+            if rx.search(scanned):
                 found.append({"file": path, "line": line, "marker": name, "text": text.strip()[:200]})
                 break
     return found

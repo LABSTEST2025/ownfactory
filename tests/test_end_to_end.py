@@ -1,5 +1,7 @@
 """Full run on a throwaway git repo with a fake agent CLI (no LLM involved)."""
 
+import contextlib
+import io
 import os
 import re
 import shutil
@@ -406,6 +408,34 @@ class EndToEndTest(unittest.TestCase):
         wt = Layout(self.repo).task_wt("P1-a")
         out = subprocess.run(["git", "show", "HEAD:P1-a.txt"], cwd=wt, capture_output=True, text=True).stdout
         self.assertEqual(out, "P1-a ATTEMPT 1\n")
+
+    # ---- provider limits ------------------------------------------------------
+
+    def test_provider_limit_hands_tasks_back_without_costing_an_attempt(self):
+        project.init(self.repo, "goal.md", self.cfg_path, phases=[])
+        with mock.patch.dict(os.environ, {"FAKE_RATE_LIMIT": "planner"}):
+            planner = self.sup("planner")
+            self.assertTrue(planner.run_once())
+        self.assertTrue(planner.rate_limited)
+        p1 = tasks.get(self.state(), "P1")
+        self.assertEqual((p1["status"], p1["attempt"], p1["feedback"]), (tasks.TODO, 0, []))
+        [err] = self.errors(kind="rate_limited")
+        self.assertEqual(err["family"], "environnement")
+        self.assertIn("hit your 5-hour limit", err["message"])
+        self.sup("planner").run_once()
+        with mock.patch.dict(os.environ, {"FAKE_RATE_LIMIT": "reviewer"}):
+            self.sup("reviewer").run_once()
+        p1 = tasks.get(self.state(), "P1")
+        self.assertEqual((p1["status"], p1["review_failures"]), (tasks.TO_REVIEW, 0))
+        self.assertEqual(self.errors(kind="invalid_review"), [])     # no longer blamed on the agent
+        self.sup("reviewer").run_once()
+        self.assertEqual(self.status("P1"), tasks.MERGED)
+
+    def test_once_exit_code_reports_the_provider_limit(self):
+        project.init(self.repo, "goal.md", self.cfg_path, phases=[])
+        with mock.patch.dict(os.environ, {"FAKE_RATE_LIMIT": "planner"}), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["--root", str(self.repo), "agent", "planner", "--once"]), 5)
 
     # ---- upstream phases (BMAD-style) ---------------------------------------
 

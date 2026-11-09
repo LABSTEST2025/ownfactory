@@ -93,7 +93,8 @@ La factory l'en empêche mécaniquement :
   ne peuvent plus être affaiblis ensuite.
 - **Suppressions** (`[factory] suppressions`) : `# noqa`, `# type: ignore`, `eslint-disable`,
   `@ts-ignore`, `nosemgrep`, exclusions de couverture, tests `skip`/`only`… ajoutés par la tâche sont
-  détectés dans le diff. `review` (défaut) : listés au reviewer, qui exige une raison écrite à côté ;
+  détectés dans le diff (hors chaînes de caractères et docstrings : un outil qui *gère* ces marqueurs
+  n'en ajoute pas). `review` (défaut) : listés au reviewer, qui exige une raison écrite à côté ;
   `reject` : tâche renvoyée.
 - **Formatage** (`[factory] format`) : appliqué par le superviseur avant le commit, jamais un motif de
   rejet. L'agent n'a pas à s'en occuper.
@@ -172,11 +173,14 @@ sa **famille** et où chercher la correction :
 |---|---|---|
 | `projet` | `checks_failed`, `agent_blocked`, `merge_conflict` | la spec, le plan ou le code (`factory unblock --note`) |
 | `agent` | `timeout`, `invalid_result`, `invalid_review` | la taille des tâches ou les contrats, si ça se répète |
-| `environnement` | `environment`, `provider_unavailable` | la machine ou la config (`post_worktree`, `[providers]`) |
+| `environnement` | `environment`, `provider_unavailable`, `rate_limited` | la machine ou la config (`post_worktree`, `[providers]`), ou attendre la fin d'une limite du fournisseur |
 | `factory` | `supervisor_crash` | le code de la factory (traceback incluse) |
 
 Les rejets du reviewer ne sont pas des erreurs : ils restent dans le `feedback` de la tâche.
 Un plantage du superviseur ne l'arrête pas : l'incident est enregistré et la tâche rendue.
+Un agent arrêté par la limite de son fournisseur (quota, « rate limit », 429…) ne coûte ni essai ni
+revue invalide : la tâche est rendue telle quelle et le superviseur fait une pause
+(`rate_limit_pause_minutes`) ; `factory agent --once` sort alors avec le code 5.
 Le log complet de chaque appel d'agent est dans `.factory/logs/`.
 
 ## Fonctionnement

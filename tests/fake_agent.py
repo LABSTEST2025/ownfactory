@@ -12,6 +12,7 @@ FAKE_TASK_CHECKS=<cmd> makes the planner give task `a` its own checks.
 - coder on a `final-N` task also writes FIXED (what the tests' final checks look for).
 FAKE_TOUCH=<path> makes the coder write that file; FAKE_ALLOW=<path> makes the planner allow task `a`
 to change it; FAKE_SUPPRESS=1 makes the coder add a `# noqa`.
+FAKE_RATE_LIMIT=<role> makes that role stop like a CLI that hit its provider limit (no result file).
 FAKE_PROMPT_DIR=<dir> saves each prompt as <dir>/<task-id>.<role>.txt.
 """
 
@@ -22,6 +23,9 @@ import sys
 from pathlib import Path
 
 prompt = sys.stdin.read()
+if os.environ.get("FAKE_RATE_LIMIT") == os.environ.get("FACTORY_ROLE"):
+    print("You've hit your 5-hour limit · resets 2:30pm (UTC)")
+    sys.exit(1)
 role = os.environ["FACTORY_ROLE"]
 task_id = os.environ["FACTORY_TASK_ID"]
 artifact = os.environ.get("FACTORY_ARTIFACT")
