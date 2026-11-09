@@ -66,6 +66,8 @@ class PlanTest(unittest.TestCase):
             [{"id": "a", "desc": "", "done_when": "y"}],
             [{"id": "a", "desc": "x", "done_when": "y", "checks": "  "}],
             [{"id": "a", "desc": "x", "done_when": "y", "checks": ["make", "test"]}],
+            [{"id": "a", "desc": "x", "done_when": "y", "allow_protected": "Makefile"}],
+            [{"id": "a", "desc": "x", "done_when": "y", "allow_protected": [""]}],
         ]
         for items in bad:
             with self.subTest(items=items), self.assertRaises(T.PlanError):
@@ -97,6 +99,21 @@ class PlanTest(unittest.TestCase):
         legacy = T.new_task("x", "code", "d", "w", "g")
         del legacy["checks"]                                      # state written before this field existed
         self.assertEqual(T.effective_checks(legacy, "make test"), "make test")
+
+
+class GuardsTest(unittest.TestCase):
+    def test_protected_violations(self):
+        changed = ["Makefile", "src/a.py", ".github/workflows/ci.yml", "web/eslint.config.js"]
+        protected = ("Makefile", ".github/**", "eslint.config.*")
+        self.assertEqual(T.protected_violations(changed, protected, []),
+                         ["Makefile", ".github/workflows/ci.yml", "web/eslint.config.js"])
+        self.assertEqual(T.protected_violations(changed, protected, ["Makefile", ".github/**"]), ["web/eslint.config.js"])
+
+    def test_suppressions_ignore_docs_and_lookalikes(self):
+        added = [("a.py", 3, "x = 1  # noqa"), ("README.md", 1, "add # noqa"), ("docs/factory/x.txt", 1, "# noqa"),
+                 ("b.py", 1, "noqa_count = 0"), ("t.ts", 9, "test.only('x', f)")]
+        found = T.find_suppressions(added, ("docs/factory",))
+        self.assertEqual([(f["file"], f["marker"]) for f in found], [("a.py", "noqa"), ("t.ts", "focused test (.only)")])
 
 
 class FinalChecksTest(unittest.TestCase):

@@ -8,6 +8,8 @@ make a task jump from TODO to MERGED.
 from __future__ import annotations
 
 import re
+from fnmatch import fnmatchcase
+from pathlib import PurePosixPath
 from datetime import datetime, timedelta, timezone
 
 TODO = "TODO"
@@ -69,7 +71,7 @@ def new_state(spec: str, phases: list[dict] | tuple[dict, ...] = (), final_check
 def new_task(task_id: str, kind: str, desc: str, done_when: str, spec: str,
              depends: list[str] | tuple[str, ...] = (), parent: str | None = None,
              checks: str | None = None, artifact: str | None = None,
-             inputs: list[str] | tuple[str, ...] = ()) -> dict:
+             inputs: list[str] | tuple[str, ...] = (), allow_protected: list[str] | tuple[str, ...] = ()) -> dict:
     return {
         "id": task_id,
         "kind": kind,
@@ -81,6 +83,7 @@ def new_task(task_id: str, kind: str, desc: str, done_when: str, spec: str,
         "checks": checks,           # None: the global [factory] checks apply
         "artifact": artifact,       # phase tasks: the document they must write
         "inputs": list(inputs),     # approved upstream documents, binding for this task
+        "allow_protected": list(allow_protected),   # protected paths the approved plan lets it change
         "status": TODO,
         "attempt": 0,
         "review_failures": 0,
@@ -234,8 +237,11 @@ def validate_plan_items(items: object) -> list[dict]:
         checks = it.get("checks")
         if checks is not None and (not isinstance(checks, str) or not checks.strip()):
             raise PlanError(f"tasks[{i}].checks doit être une commande non vide (omettre le champ = checks globaux)")
+        allow = it.get("allow_protected", [])
+        if not isinstance(allow, list) or not all(isinstance(a, str) and a.strip() for a in allow):
+            raise PlanError(f"tasks[{i}].allow_protected doit être une liste de chemins ou motifs")
         out.append({"id": tid, "desc": desc.strip(), "done_when": done.strip(), "depends": list(dict.fromkeys(deps)),
-                    "checks": checks.strip() if checks else None})
+                    "checks": checks.strip() if checks else None, "allow_protected": [a.strip() for a in allow]})
     graph = {it["id"]: it["depends"] for it in out}
     for tid, deps in graph.items():
         for d in deps:
@@ -302,7 +308,8 @@ def _expand_plan(state: dict, plan: dict, actor: str) -> list[str]:
             raise TransitionError(f"tâche {cid} déjà existante")
         deps = [f"{plan['id']}-{d}" for d in it["depends"]]
         state["tasks"].append(new_task(cid, CODE, it["desc"], it["done_when"], plan["spec"], deps,
-                                       parent=plan["id"], checks=it.get("checks"), inputs=plan.get("inputs", [])))
+                                       parent=plan["id"], checks=it.get("checks"), inputs=plan.get("inputs", []),
+                                       allow_protected=it.get("allow_protected", [])))
         created.append(cid)
     plan["expanded"] = True
     state["events"].append({"at": now_iso(), "task": plan["id"], "from": MERGED, "to": MERGED, "by": actor,
@@ -323,6 +330,61 @@ def integration_checks(task: dict, default: str) -> str:
     if task["kind"] != CODE:
         return ""
     return task.get("checks") or default
+
+
+def path_matches(path: str, pattern: str) -> bool:
+    """gitignore-like: a pattern without '/' matches the file name at any depth; otherwise the whole path
+    ('*' does not cross '/', '**' does)."""
+    pattern = pattern.strip().rstrip("/")
+    if "/" not in pattern:
+        return fnmatchcase(PurePosixPath(path).name, pattern)
+    regex = "".join(".*" if part == "**" else re.escape(part).replace(r"\*", "[^/]*").replace(r"\?", "[^/]")
+                    for part in re.split(r"(\*\*)", pattern.lstrip("/")))
+    return re.fullmatch(regex.replace(".*/", "(?:.*/)?"), path) is not None
+
+
+def protected_violations(changed: list[str], protected: tuple[str, ...] | list[str],
+                         allowed: list[str] | tuple[str, ...]) -> list[str]:
+    """Changed files that match a protected pattern without being allowed for the task."""
+    return [f for f in changed
+            if any(path_matches(f, p) for p in protected) and not any(path_matches(f, a) for a in allowed)]
+
+
+# Markers that silence a sensor or a test. Added lines only: existing ones are the project's business.
+SUPPRESSIONS = [
+    ("noqa", r"#\s*noqa\b"),
+    ("type: ignore", r"#\s*type:\s*ignore"),
+    ("pyright: ignore", r"#\s*pyright:\s*(ignore|basic)"),
+    ("mypy: ignore", r"#\s*mypy:\s*ignore"),
+    ("pylint: disable", r"#\s*pylint:\s*disable"),
+    ("nosec / nosemgrep", r"\bnos(ec|emgrep)\b"),
+    ("NOSONAR", r"\bNOSONAR\b"),
+    ("coverage exclusion", r"pragma:\s*no\s*cover|(istanbul|c8|v8)\s+ignore"),
+    ("eslint-disable", r"eslint-disable"),
+    ("ts-ignore / ts-nocheck / ts-expect-error", r"@ts-(ignore|nocheck|expect-error)"),
+    ("biome-ignore", r"biome-ignore"),
+    ("jscpd:ignore", r"jscpd:ignore"),
+    ("skipped test", r"@(pytest\.mark|unittest)\.skip|\bpytest\.skip\(|\bunittest\.skip|\b(it|test|describe)\.(skip|todo)\(|\bx(it|describe|test)\("),
+    ("focused test (.only)", r"\b(it|test|describe)\.only\("),
+]
+_SUPPRESSIONS = [(name, re.compile(rx)) for name, rx in SUPPRESSIONS]
+
+
+def find_suppressions(added: list[tuple[str, int, str]], skip_dirs: tuple[str, ...] = ()) -> list[dict]:
+    """Suppression markers among added lines (file, line number, text). Docs are ignored."""
+    found = []
+    for path, line, text in added:
+        if path.endswith(".md") or any(PurePosixPath(path).is_relative_to(d) for d in skip_dirs):
+            continue
+        for name, rx in _SUPPRESSIONS:
+            if rx.search(text):
+                found.append({"file": path, "line": line, "marker": name, "text": text.strip()[:200]})
+                break
+    return found
+
+
+def format_suppressions(found: list[dict]) -> str:
+    return "\n".join(f"- {s['file']}:{s['line']} [{s['marker']}] {s['text']}" for s in found)
 
 
 def all_merged(state: dict) -> bool:

@@ -234,6 +234,10 @@ class Supervisor:
         except results.ResultError as e:
             error = str(e)
         result_path.unlink(missing_ok=True)
+        if self.cfg.format and task["kind"] == tasks.CODE:
+            ok_fmt, out_fmt = run_shell(self.cfg.format, wt)   # deterministic rewrite; failures are left to the checks
+            if not ok_fmt:
+                self.log(f"{tid} : formatage en échec (les checks trancheront) — {out_fmt.splitlines()[-1:] or ''}")
         summary = parsed["summary"] if parsed else "travail sans résultat valide"
         gitops.commit_all(wt, f"{tid}: {summary.splitlines()[0][:72]} (tentative {task['attempt']})")
 
@@ -254,6 +258,27 @@ class Supervisor:
                 self._error("invalid_result", problem)
                 self._reject(tid, tasks.IN_PROGRESS, problem)
                 return
+        else:
+            touched = tasks.protected_violations(gitops.changed_files(wt, self.cfg.integration_branch),
+                                                 self.cfg.protected, task.get("allow_protected", []))
+            if touched:
+                msg = ("tu as modifié des fichiers protégés (configuration des checks), que ta tâche n'est pas "
+                       "autorisée à changer : " + ", ".join(touched[:20]) + ". Rends-leur leur contenu d'origine "
+                       "et fais passer les checks en corrigeant le code ; si la tâche exige vraiment de les changer, "
+                       "réponds `blocked` en expliquant pourquoi.")
+                self._error("protected_path", msg)
+                self._reject(tid, tasks.IN_PROGRESS, msg)
+                return
+        suppressions = []
+        if task["kind"] == tasks.CODE and self.cfg.suppressions != "off":
+            suppressions = tasks.find_suppressions(gitops.added_lines(wt, self.cfg.integration_branch),
+                                                   (self.cfg.docs_dir,))
+            if suppressions and self.cfg.suppressions == "reject":
+                msg = ("suppressions interdites dans ce projet (elles font taire un capteur ou un test) ; corrige "
+                       "la cause au lieu de les ajouter :\n" + tasks.format_suppressions(suppressions))
+                self._error("suppression_added", msg)
+                self._reject(tid, tasks.IN_PROGRESS, msg)
+                return
         checks = tasks.effective_checks(task, self.cfg.checks)
         if checks:
             ok, out = run_shell(checks, wt)
@@ -265,6 +290,7 @@ class Supervisor:
 
         def submit(s: dict, t: dict) -> None:
             t["summary"] = parsed["summary"]
+            t["suppressions"] = suppressions
             if task["kind"] == "plan":
                 t["output"] = parsed["tasks"]
             tasks.move(s, t, tasks.TO_REVIEW, self.agent_id)

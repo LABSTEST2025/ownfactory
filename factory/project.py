@@ -172,6 +172,9 @@ def status_text(root: Path) -> str:
         overrides = [it for it in t["output"] or [] if it.get("checks")]
         for it in overrides:
             lines.append(f"  ⚠ {it['id']} remplace les checks globaux par : {it['checks']}")
+        for it in t["output"] or []:
+            if it.get("allow_protected"):
+                lines.append(f"  ⚠ {it['id']} pourra modifier des fichiers protégés : {', '.join(it['allow_protected'])}")
     for t in s["tasks"]:
         if t["status"] == tasks.BLOCKED:
             reason = t["feedback"][-1]["reason"] if t["feedback"] else "?"

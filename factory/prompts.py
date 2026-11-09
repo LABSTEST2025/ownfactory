@@ -21,7 +21,8 @@ DOER_PLAN_SCHEMA = """{
   "tasks": [
     {"id": "short-kebab-id", "desc": "what to build, boundaries, files/modules concerned",
      "done_when": "observable standard the reviewer will apply", "depends": ["other-id"],
-     "checks": "OPTIONAL shell command replacing the global checks for this task only"}
+     "checks": "OPTIONAL shell command replacing the global checks for this task only",
+     "allow_protected": ["OPTIONAL protected paths this task must create or change"]}
   ]
 }"""
 
@@ -63,6 +64,26 @@ def _pipeline(task: dict, steps: list[str]) -> str:
             "later step.")
 
 
+def _guards(cfg: Config, task: dict) -> str:
+    out = ""
+    if cfg.protected:
+        allowed = task.get("allow_protected") or []
+        out += (f"\n- Protected files (the project's check configuration): {', '.join(f'`{p}`' for p in cfg.protected)}. "
+                + (f"Your task may change only these of them: {', '.join(f'`{a}`' for a in allowed)}. "
+                   if allowed else "Your task may not change any of them. ")
+                + "Any other change to them sends the task back: fix the code, not the checks.")
+    if cfg.format and task["kind"] == "code":
+        out += f"\n- Formatting is applied for you after you stop (`{cfg.format}`): do not spend effort on it."
+    if cfg.suppressions == "reject" and task["kind"] == "code":
+        out += ("\n- Suppressions (noqa, type: ignore, eslint-disable, ts-ignore, nosemgrep, coverage exclusions, "
+                "skipped or focused tests) are forbidden here: adding one sends the task back.")
+    elif cfg.suppressions == "review" and task["kind"] == "code":
+        out += ("\n- Suppressions (noqa, type: ignore, eslint-disable, ts-ignore, nosemgrep, coverage exclusions, "
+                "skipped or focused tests) are detected and shown to the reviewer: add one only when no fix is "
+                "reasonable, with the precise reason in a comment on the same line.")
+    return out
+
+
 def _header(cfg: Config, role: Role, task: dict, steps: list[str]) -> str:
     deps = ", ".join(task["depends"]) or "none"
     return "\n\n".join(p for p in [
@@ -90,6 +111,8 @@ def doer_prompt(cfg: Config, role: Role, task: dict, result_path: str, steps: li
                    "everything merged since you started): a failure undoes the merge and sends the task back.")
     if task["kind"] == "plan":
         checks = f"\n- Global checks run on every code task without its own `checks`: `{cfg.checks or '(none)'}`."
+    if task["kind"] != "plan" and not is_phase(task):
+        checks += _guards(cfg, task)
     if is_phase(task):
         checks = (f"\n- Write your document at `{task['artifact']}`. Only files under `{cfg.docs_dir}/` may change: "
                   "any other change, or a missing or empty document, sends the task back to you.")
@@ -115,6 +138,13 @@ def review_prompt(cfg: Config, role: Role, task: dict, result_path: str, stat: s
     if task["kind"] == "plan":
         sections.append(f"## Global checks\n`{cfg.checks or '(none)'}` — applies to every task without its own `checks`")
         sections.append("## Proposed task list\n```json\n" + json.dumps(task["output"], indent=2, ensure_ascii=False) + "\n```")
+    if task.get("suppressions"):
+        sections.append(
+            "## Suppressions added by this task (detected by the supervisor)\n"
+            + "\n".join(f"- `{s['file']}:{s['line']}` [{s['marker']}] `{s['text']}`" for s in task["suppressions"])
+            + "\nEach one silences a sensor or a test. Accept it only if a precise reason is written next to it and "
+              "no reasonable fix exists; otherwise it is a major finding. A skipped or focused test is a major "
+              "finding unless the task explicitly requires it.")
     if is_phase(task):
         sections.append(f"## Document under review\n`{task['artifact']}` — read it in full, the diff may only show a revision")
     sections.append(f"## Changes since the integration branch\n```\n{stat or '(no file change)'}\n```\n\n```diff\n{diff}\n```")

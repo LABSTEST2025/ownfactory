@@ -19,6 +19,8 @@ KINDS: dict[str, tuple[str, str]] = {
     "final_checks_failed": ("projet", "les checks finaux échouent sur l'intégration complète : une tâche final-N est créée pour corriger"),
     "agent_blocked": ("projet", "la spec ou la tâche : répondre aux questions de l'agent via `factory unblock --note`"),
     "merge_conflict": ("projet", "le découpage du plan (tâches indépendantes sur les mêmes fichiers) : résoudre puis `unblock`"),
+    "protected_path": ("agent", "l'agent a modifié la configuration des checks sans autorisation du plan : si c'était légitime, l'autoriser au plan (allow_protected)"),
+    "suppression_added": ("agent", "l'agent a ajouté une suppression (noqa, ts-ignore, skip…) en mode reject : corriger le code, ou passer en mode review"),
     "timeout": ("agent", "tâche trop grosse ou agent bloqué : voir le log, découper ou augmenter timeout_minutes"),
     "invalid_result": ("agent", "l'agent n'a pas écrit un résultat valide : voir le log ; si ça se répète, revoir le contrat ou prompts.py"),
     "invalid_review": ("agent", "le reviewer n'a pas rendu de verdict exploitable : voir le log ; si ça se répète, revoir contrat/factory"),

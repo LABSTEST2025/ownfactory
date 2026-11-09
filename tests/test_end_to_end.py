@@ -342,6 +342,71 @@ class EndToEndTest(unittest.TestCase):
         self.assertIn("Before writing the result file, run `ls *.txt && mkdir -p build && touch build/out` yourself", text)
         self.assertIn("runs on the integration branch", text)
 
+    # ---- anti-gaming: protected paths, suppressions, formatting --------------
+
+    def start_code(self, env=None):
+        project.init(self.repo, "goal.md", self.cfg_path, phases=[])
+        with mock.patch.dict(os.environ, env or {}):
+            self.sup("planner").run_once()
+        self.sup("reviewer").run_once()
+        project.proceed(self.repo, "P1")
+
+    def test_protected_file_change_is_rejected_unless_the_plan_allows_it(self):
+        self.start_code()
+        with mock.patch.dict(os.environ, {"FAKE_TOUCH": "Makefile"}):
+            self.sup("coder").run_once()
+        a = tasks.get(self.state(), "P1-a")
+        self.assertEqual(a["status"], tasks.TODO)
+        self.assertIn("Makefile", a["feedback"][-1]["reason"])
+        [err] = self.errors(kind="protected_path")
+        self.assertEqual(err["family"], "agent")
+
+    def test_plan_can_allow_a_protected_file_and_the_gate_shows_it(self):
+        project.init(self.repo, "goal.md", self.cfg_path, phases=[])
+        with mock.patch.dict(os.environ, {"FAKE_ALLOW": "Makefile"}):
+            self.sup("planner").run_once()
+        self.sup("reviewer").run_once()
+        self.assertIn("pourra modifier des fichiers protégés : Makefile", project.status_text(self.repo))
+        project.proceed(self.repo, "P1")
+        prompts = self.tmp / "prompts"
+        prompts.mkdir()
+        with mock.patch.dict(os.environ, {"FAKE_TOUCH": "Makefile", "FAKE_PROMPT_DIR": str(prompts)}):
+            self.sup("coder").run_once()
+        self.assertEqual(self.status("P1-a"), tasks.TO_REVIEW)
+        self.assertIn("Your task may change only these of them: `Makefile`", (prompts / "P1-a.coder.txt").read_text())
+
+    def test_added_suppression_is_shown_to_the_reviewer(self):
+        self.start_code()
+        prompts = self.tmp / "prompts"
+        prompts.mkdir()
+        with mock.patch.dict(os.environ, {"FAKE_SUPPRESS": "1", "FAKE_PROMPT_DIR": str(prompts)}):
+            self.sup("coder").run_once()
+            a = tasks.get(self.state(), "P1-a")
+            self.assertEqual(a["status"], tasks.TO_REVIEW)
+            self.assertEqual([(x["file"], x["line"], x["marker"]) for x in a["suppressions"]], [("P1-a.py", 2, "noqa")])
+            self.sup("reviewer").run_once()
+        text = (prompts / "P1-a.reviewer.txt").read_text()
+        self.assertIn("Suppressions added by this task", text)
+        self.assertIn("`P1-a.py:2` [noqa]", text)
+
+    def test_suppressions_can_be_rejected_outright(self):
+        self.set_factory(suppressions="reject")
+        self.start_code()
+        with mock.patch.dict(os.environ, {"FAKE_SUPPRESS": "1"}):
+            self.sup("coder").run_once()
+        a = tasks.get(self.state(), "P1-a")
+        self.assertEqual(a["status"], tasks.TODO)
+        self.assertIn("# noqa", a["feedback"][-1]["reason"])
+        self.assertEqual(len(self.errors(kind="suppression_added")), 1)
+
+    def test_format_is_applied_before_commit(self):
+        self.set_factory(format="sed -i s/attempt/ATTEMPT/ *.txt")
+        self.start_code()
+        self.sup("coder").run_once()
+        wt = Layout(self.repo).task_wt("P1-a")
+        out = subprocess.run(["git", "show", "HEAD:P1-a.txt"], cwd=wt, capture_output=True, text=True).stdout
+        self.assertEqual(out, "P1-a ATTEMPT 1\n")
+
     # ---- upstream phases (BMAD-style) ---------------------------------------
 
     def test_phases_chain_with_gates_revision_and_inputs(self):

@@ -14,6 +14,7 @@ BUILTIN_KINDS = ("plan", "code")
 PHASE_NAME = re.compile(r"^[a-z][a-z0-9-]{0,20}$")
 ROLE_KINDS = ("doer", "reviewer")
 TRIGGERS = ("manual", "auto")
+SUPPRESSION_MODES = ("review", "reject", "off")
 
 
 class ConfigError(Exception):
@@ -51,6 +52,9 @@ class Config:
     checks: str
     integration_checks: str     # after each code merge, in the integration worktree ("" = off)
     final_checks: str           # once every task is merged, before the goal counts as done ("" = off)
+    format: str                 # applied by the supervisor before committing a code task ("" = off)
+    protected: tuple[str, ...]  # check configuration a task may only change if the plan allows it
+    suppressions: str           # added noqa/ts-ignore/skip…: "review" (reviewer demands a reason), "reject", "off"
     post_worktree: str
     review_diff_limit: int
     plan_to_code: str
@@ -184,6 +188,13 @@ def load(path: Path) -> Config:
         _require(name in roles, f"pool.{name} : rôle inconnu")
         _require(isinstance(n, int) and n >= 0, f"pool.{name} doit être un entier >= 0")
 
+    protected = f.get("protected", [])
+    _require(isinstance(protected, list) and all(isinstance(x, str) and x.strip() for x in protected),
+             "factory.protected doit être une liste de chemins ou motifs")
+    protected = tuple(x.strip() for x in protected)
+    suppressions = f.get("suppressions", "review")
+    _require(suppressions in SUPPRESSION_MODES, f"factory.suppressions doit valoir {SUPPRESSION_MODES}")
+
     trigger = data.get("transitions", {}).get("plan_to_code", "manual")
     _require(trigger in TRIGGERS, f"transitions.plan_to_code doit valoir {TRIGGERS}")
 
@@ -196,6 +207,9 @@ def load(path: Path) -> Config:
         checks=f.get("checks", ""),
         integration_checks=f.get("integration_checks", f.get("checks", "")),
         final_checks=f.get("final_checks", ""),
+        format=f.get("format", ""),
+        protected=protected,
+        suppressions=suppressions,
         post_worktree=f.get("post_worktree", ""),
         review_diff_limit=f.get("review_diff_limit", 60000),
         plan_to_code=trigger,

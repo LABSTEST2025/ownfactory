@@ -29,6 +29,24 @@ checks = ""
 #   d'acceptation, audit des dépendances). Échec -> une tâche code `final-N` est créée pour corriger,
 #   au plus max_attempts fois ; ensuite l'humain corrige et lance `factory recheck`. "" = aucun.
 final_checks = ""
+# Formatage appliqué par le superviseur avant le commit d'une tâche code (jamais un motif de rejet ;
+# un échec est laissé aux checks). Ex. "ruff format . && ruff check --fix-only ." ou "npx prettier -w ."
+format = ""
+# Configuration des checks : une tâche ne peut modifier ces fichiers que si le plan l'y autorise
+# (`allow_protected`, jugé par le reviewer du plan et affiché avant `proceed`). Motif sans '/' :
+# le nom de fichier à toute profondeur ; avec '/' : le chemin depuis la racine ('**' traverse les dossiers).
+# Ajoutez-y pyproject.toml / package.json si vos seuils (couverture, lint) y vivent.
+protected = [
+  "lefthook.yml", "lefthook.yaml", ".lefthook.yml", ".pre-commit-config.yaml", "Makefile",
+  ".github/**", ".gitlab-ci.yml",
+  ".dependency-cruiser.*", ".importlinter", ".semgrep.yml", ".semgrep/**", ".jscpd.json",
+  "pyrightconfig.json", "mypy.ini", ".coveragerc", "eslint.config.*", ".eslintrc*",
+  "vitest.config.*", "jest.config.*", "playwright.config.*",
+]
+# Suppressions ajoutées (noqa, type: ignore, eslint-disable, ts-ignore, nosemgrep, exclusions de
+# couverture, tests skip/only) : "review" = montrées au reviewer, qui exige une raison ; "reject" =
+# tâche renvoyée ; "off".
+suppressions = "review"
 post_worktree = ""          # préparation de chaque worktree neuf, ex. "uv sync" ou "npm ci"
 review_diff_limit = 60000   # taille max (caractères) du diff injecté dans le prompt du reviewer
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 from pathlib import Path
 
@@ -132,6 +133,21 @@ def diff_since(wt: Path, base: str) -> tuple[str, str]:
 def changed_files(wt: Path, base: str) -> list[str]:
     """Paths changed by the worktree branch since it forked from `base`."""
     return [l for l in git(wt, "diff", "--name-only", f"{base}...HEAD").stdout.splitlines() if l]
+
+
+def added_lines(wt: Path, base: str) -> list[tuple[str, int, str]]:
+    """(file, line number, text) of every line the worktree branch added since it forked from `base`."""
+    out, path, line = [], None, 0
+    for raw in git(wt, "diff", "-U0", "--no-color", "--no-ext-diff", f"{base}...HEAD").stdout.splitlines():
+        if raw.startswith("+++ "):
+            path = raw[6:] if raw.startswith("+++ b/") else None
+        elif raw.startswith("@@"):
+            m = re.search(r"\+(\d+)", raw)
+            line = int(m.group(1)) if m else 0
+        elif raw.startswith("+") and path:
+            out.append((path, line, raw[1:]))
+            line += 1
+    return out
 
 
 def head(wt: Path) -> str:

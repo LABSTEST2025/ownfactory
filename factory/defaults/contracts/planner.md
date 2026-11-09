@@ -30,6 +30,9 @@ primary input together with the goal spec:
   in HOW TO FINISH). If they cannot apply to a task (e.g. a scaffold with no tests yet, a docs-only
   change), give that task its own `checks` command — the strictest one that still applies. Never
   use `checks` to dodge a failing test. Omit the field otherwise.
+- **Protected files.** The check configuration (listed in HOW TO FINISH of code tasks) is protected.
+  A task that must create or change some of it (the scaffold that sets up the sensors, adding a
+  dependency) lists the paths in `allow_protected`. Grant only what the task needs; never to relax a check.
 - **Observable "done when".** Concrete, checkable standards: behavior, tests, constraints
   ("existing behavior preserved", "no new dependency"). Not "code is clean".
 

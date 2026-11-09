@@ -9,6 +9,8 @@ FAKE_TASK_CHECKS=<cmd> makes the planner give task `a` its own checks.
 - phase roles (FACTORY_ARTIFACT set): write the artifact; FAKE_NO_ARTIFACT=1 skips it,
   FAKE_OUTSIDE_DOCS=1 also writes a file outside the docs directory.
 - coder on a `final-N` task also writes FIXED (what the tests' final checks look for).
+FAKE_TOUCH=<path> makes the coder write that file; FAKE_ALLOW=<path> makes the planner allow task `a`
+to change it; FAKE_SUPPRESS=1 makes the coder add a `# noqa`.
 FAKE_PROMPT_DIR=<dir> saves each prompt as <dir>/<task-id>.<role>.txt.
 """
 
@@ -39,12 +41,18 @@ elif role == "planner":
         {"id": "a", "desc": "create a file", "done_when": "file exists", "depends": []},
         {"id": "b", "desc": "create b file", "done_when": "file exists", "depends": ["a"]},
     ]}
+    if os.environ.get("FAKE_ALLOW"):
+        data["tasks"][0]["allow_protected"] = [os.environ["FAKE_ALLOW"]]
     if os.environ.get("FAKE_TASK_CHECKS"):
         data["tasks"][0]["checks"] = os.environ["FAKE_TASK_CHECKS"]
 elif role == "coder":
     Path(f"{task_id}.txt").write_text(f"{task_id} attempt {attempt}\n")
     if task_id.startswith("final-"):
         Path("FIXED").write_text("fixed\n")
+    if os.environ.get("FAKE_TOUCH"):
+        Path(os.environ["FAKE_TOUCH"]).write_text("check: true\n")
+    if os.environ.get("FAKE_SUPPRESS"):
+        Path(f"{task_id}.py").write_text("import os\nx = 1  # noqa: E501\n")
     data = {"status": "done", "summary": f"wrote {task_id}.txt"}
 else:
     if os.environ.get("FAKE_TAMPER"):

@@ -61,6 +61,21 @@ Le superviseur commite avec `--no-verify` : les hooks git du projet ne se décle
 d'eux-mêmes, il les appelle explicitement. L'agent reçoit la commande et la lance avant de finir ;
 le superviseur la relance ensuite et ne se fie qu'à son code de retour.
 
+### Anti-contournement
+
+Face à un capteur rouge, un agent pressé peut affaiblir le capteur au lieu de corriger le code.
+La factory l'en empêche mécaniquement :
+
+- **Chemins protégés** (`[factory] protected`) : la configuration des checks (lefthook, CI, linters,
+  seuils…). Une tâche qui en modifie un est renvoyée, sauf si le plan l'y autorise (`allow_protected`,
+  jugé par le reviewer du plan et affiché avant `proceed`). Les tâches `final-N` n'ont jamais ce droit.
+- **Suppressions** (`[factory] suppressions`) : `# noqa`, `# type: ignore`, `eslint-disable`,
+  `@ts-ignore`, `nosemgrep`, exclusions de couverture, tests `skip`/`only`… ajoutés par la tâche sont
+  détectés dans le diff. `review` (défaut) : listés au reviewer, qui exige une raison écrite à côté ;
+  `reject` : tâche renvoyée.
+- **Formatage** (`[factory] format`) : appliqué par le superviseur avant le commit, jamais un motif de
+  rejet. L'agent n'a pas à s'en occuper.
+
 ### Phases amont
 
 Par défaut, un run enchaîne :
