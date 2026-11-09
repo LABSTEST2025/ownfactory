@@ -99,6 +99,44 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(T.effective_checks(legacy, "make test"), "make test")
 
 
+class FinalChecksTest(unittest.TestCase):
+    def test_fixes_are_capped_then_human_rechecks(self):
+        s = T.new_state("g", final_checks=True)
+        s["tasks"].append(T.new_task("a", "code", "d", "w", "g"))
+        self.assertFalse(T.final_due(s))
+        s["tasks"][0]["status"] = T.MERGED
+        self.assertTrue(T.final_due(s))
+        self.assertFalse(T.goal_complete(s))
+        self.assertEqual(T.record_final(s, False, "boom", "make e2e", max_fixes=1, actor="x"), "final-1")
+        self.assertIn("boom", T.get(s, "final-1")["desc"])
+        self.assertFalse(T.final_due(s))                    # waits for the fix task
+        T.get(s, "final-1")["status"] = T.MERGED
+        self.assertIsNone(T.record_final(s, False, "boom", "make e2e", max_fixes=1, actor="x"))
+        self.assertEqual(s["final"]["status"], T.FAILED)    # cap reached: no more fix tasks
+        self.assertFalse(T.final_due(s))
+        T.recheck(s, "human")
+        self.assertTrue(T.final_due(s))
+        T.record_final(s, True, "ok", "make e2e", max_fixes=1, actor="x")
+        self.assertTrue(T.goal_complete(s))
+
+    def test_no_final_checks_and_legacy_state(self):
+        s = T.new_state("g")
+        s["tasks"].append(T.new_task("a", "code", "d", "w", "g"))
+        s["tasks"][0]["status"] = T.MERGED
+        self.assertTrue(T.goal_complete(s))
+        del s["final"]                                      # state written before final checks existed
+        self.assertTrue(T.goal_complete(s))
+        with self.assertRaises(T.TransitionError):
+            T.recheck(s, "human")
+
+    def test_integration_checks_follow_task_override(self):
+        code = T.new_task("a", "code", "d", "w", "g", checks="true")
+        self.assertEqual(T.integration_checks(code, "make check"), "true")
+        code["checks"] = None
+        self.assertEqual(T.integration_checks(code, "make check"), "make check")
+        self.assertEqual(T.integration_checks(T.new_task("p", "plan", "d", "w", "g"), "make check"), "")
+
+
 PHASES = [{"name": n, "artifact": f"docs/{n}.md", "desc": "d", "done_when": "w"} for n in ("prd", "ux")]
 
 

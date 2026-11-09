@@ -6,7 +6,7 @@ import json
 
 from factory.config import Config, Role
 from factory.layout import SCRATCH_DIRNAME
-from factory.tasks import effective_checks, is_phase
+from factory.tasks import effective_checks, integration_checks, is_phase
 
 DOER_CODE_SCHEMA = """{
   "status": "done" | "blocked",
@@ -81,7 +81,13 @@ def _header(cfg: Config, role: Role, task: dict, steps: list[str]) -> str:
 def doer_prompt(cfg: Config, role: Role, task: dict, result_path: str, steps: list[str]) -> str:
     schema = DOER_PLAN_SCHEMA if task["kind"] == "plan" else DOER_CODE_SCHEMA
     cmd = effective_checks(task, cfg.checks)
-    checks = f"\n- After you stop, the supervisor runs `{cmd}`; failure sends the task back to you." if cmd else ""
+    checks = (f"\n- Before writing the result file, run `{cmd}` yourself and fix every failure. The supervisor "
+              "runs it again after you stop and decides on its exit code alone, not on your summary: a failure "
+              "sends the task back to you." if cmd else "")
+    integ = integration_checks(task, cfg.integration_checks)
+    if integ:
+        checks += (f"\n- Once approved, your work is merged and `{integ}` runs on the integration branch (with "
+                   "everything merged since you started): a failure undoes the merge and sends the task back.")
     if task["kind"] == "plan":
         checks = f"\n- Global checks run on every code task without its own `checks`: `{cfg.checks or '(none)'}`."
     if is_phase(task):

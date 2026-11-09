@@ -1,4 +1,4 @@
-"""Command line: `factory init|status|errors|agent|up|proceed|revise|unblock|clean|validate`."""
+"""Command line: `factory init|status|errors|agent|up|proceed|revise|recheck|unblock|clean|validate`."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ def _root(arg: str | None) -> Path:
 def cmd_init(a: argparse.Namespace) -> int:
     root = _root(a.root)
     phases = None if a.phases is None else [p.strip() for p in a.phases.split(",") if p.strip() and p.strip() != "none"]
-    lay = project.init(root, a.goal, Path(a.config) if a.config else None, phases)
+    lay = project.init(root, a.goal, Path(a.config) if a.config else None, phases, allow_no_checks=a.no_checks)
     s = Blackboard(lay.state).read()
     print(f"Factory initialisée dans {lay.dir}")
     print("Pipeline : " + " → ".join([ph["name"] for ph in s["phases"]] + ["plan", "code"]))
@@ -103,6 +103,12 @@ def cmd_proceed(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_recheck(a: argparse.Namespace) -> int:
+    project.recheck(_root(a.root))
+    print("Checks finaux remis en attente : le prochain superviseur les relance.")
+    return 0
+
+
 def cmd_revise(a: argparse.Namespace) -> int:
     project.revise(_root(a.root), a.task_id, a.note)
     print(f"{a.task_id} renvoyée à son agent avec votre note.")
@@ -137,6 +143,8 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("init", help="initialiser la factory pour un objectif")
     s.add_argument("--goal", required=True, help="spec de l'objectif (fichier commité)")
     s.add_argument("--config", help="fichier de configuration (défaut : configuration intégrée)")
+    s.add_argument("--no-checks", action="store_true",
+                   help="accepter un run sans checks mécaniques (déconseillé : seule la revue LLM juge le code)")
     s.add_argument("--phases", help="phases amont de ce run, séparées par des virgules, dans l'ordre du pipeline "
                                     "(défaut : toutes celles de la config ; 'none' : directement le plan)")
     s.set_defaults(fn=cmd_init)
@@ -172,6 +180,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("task_id")
     s.add_argument("--note", required=True)
     s.set_defaults(fn=cmd_revise)
+
+    s = sub.add_parser("recheck", help="relancer les checks finaux après un échec (correction manuelle, config)")
+    s.set_defaults(fn=cmd_recheck)
 
     s = sub.add_parser("unblock", help="remettre une tâche BLOCKED en TODO avec une note")
     s.add_argument("task_id")

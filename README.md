@@ -32,9 +32,34 @@ factory status                   # suivi
 factory proceed <phase|P1>       # barrière humaine : valider une phase ou le plan, lancer l'étape suivante
 factory revise <phase|P1> --note "…"  # barrière humaine : faire retoucher au lieu de valider
 factory unblock <tâche> --note "…"  # remettre une tâche BLOCKED en TODO
+factory recheck                  # relancer les checks finaux après les avoir corrigés à la main
 factory errors [-v] [--family projet|agent|environnement|factory] [--task …]  # incidents à corriger
 factory clean [--integration] [--force]   # fin de run : worktrees, branches, archive
 ```
+
+### Checks : capteurs du projet, barrières de la factory
+
+Les capteurs (lint, typage, tests et couverture, semgrep, dependency-cruiser, jscpd…) sont
+**définis dans le projet**, idéalement orchestrés par [lefthook](https://lefthook.dev) ou un
+`Makefile` : l'humain, la CI et la factory lancent la même chose. La factory n'en connaît que les
+commandes, à trois niveaux :
+
+| Clé | Quand | Échec |
+|---|---|---|
+| `checks` | chaque tâche code, avant revue (obligatoire, sauf `init --no-checks`) | tâche renvoyée à son coder |
+| `integration_checks` | après chaque merge, dans l'intégration (défaut : `checks`) | **merge annulé**, tâche renvoyée : l'intégration reste verte |
+| `final_checks` | une fois tout mergé, avant « Objectif terminé » | tâche `final-N` créée pour corriger (au plus `max_attempts`), puis `factory recheck` |
+
+```toml
+[factory]
+checks = "lefthook run pre-commit --all-files"   # capteurs rapides
+integration_checks = "lefthook run pre-commit --all-files"
+final_checks = "lefthook run pre-push"           # e2e (playwright), audit des dépendances
+```
+
+Le superviseur commite avec `--no-verify` : les hooks git du projet ne se déclenchent jamais
+d'eux-mêmes, il les appelle explicitement. L'agent reçoit la commande et la lance avant de finir ;
+le superviseur la relance ensuite et ne se fie qu'à son code de retour.
 
 ### Phases amont
 

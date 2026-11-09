@@ -15,6 +15,8 @@ from pathlib import Path
 # kind -> (family, where to look for the fix)
 KINDS: dict[str, tuple[str, str]] = {
     "checks_failed": ("projet", "le code produit ou les checks : lire la sortie, préciser la tâche via `unblock` si ça se répète"),
+    "integration_failed": ("projet", "deux tâches incompatibles une fois mergées : la tâche est renvoyée avec la sortie ; si ça se répète, revoir le découpage du plan"),
+    "final_checks_failed": ("projet", "les checks finaux échouent sur l'intégration complète : une tâche final-N est créée pour corriger"),
     "agent_blocked": ("projet", "la spec ou la tâche : répondre aux questions de l'agent via `factory unblock --note`"),
     "merge_conflict": ("projet", "le découpage du plan (tâches indépendantes sur les mêmes fichiers) : résoudre puis `unblock`"),
     "timeout": ("agent", "tâche trop grosse ou agent bloqué : voir le log, découper ou augmenter timeout_minutes"),

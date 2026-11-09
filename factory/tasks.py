@@ -30,10 +30,12 @@ ALLOWED = {
     (REVIEWING, BLOCKED),       # attempts exhausted
     (APPROVED, MERGED),         # supervisor merged into integration
     (APPROVED, BLOCKED),        # merge conflict
+    (APPROVED, TODO),           # merged work broke the integration checks: merge undone, back to the doer
     (BLOCKED, TODO),            # human unblock
     (MERGED, TODO),             # human asks for a revision at a gate (only through `revise`)
 }
 CLAIMED = (IN_PROGRESS, REVIEWING)
+PENDING, PASSED, FAILED = "pending", "passed", "failed"   # final checks status
 PLAN, CODE = "plan", "code"
 INITIAL_PLAN_ID = "P1"
 ITEM_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
@@ -51,12 +53,14 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def new_state(spec: str, phases: list[dict] | tuple[dict, ...] = ()) -> dict:
-    """`phases`: the run's upstream phases in order, each {name, artifact, desc, done_when}."""
+def new_state(spec: str, phases: list[dict] | tuple[dict, ...] = (), final_checks: bool = False) -> dict:
+    """`phases`: the run's upstream phases in order, each {name, artifact, desc, done_when}.
+    `final_checks`: the goal is only complete once the final checks passed on the integration."""
     return {
         "version": 1,
         "goal": {"spec": spec, "created_at": now_iso()},
         "phases": [dict(ph) for ph in phases],
+        "final": {"required": final_checks, "status": PENDING, "fixes": 0, "output": None},
         "tasks": [],
         "events": [],
     }
@@ -313,9 +317,70 @@ def effective_checks(task: dict, default: str) -> str:
     return task.get("checks") or default
 
 
+def integration_checks(task: dict, default: str) -> str:
+    """Checks run on the integration after merging a code task. A task whose own checks replace the
+    global ones (approved in the plan, e.g. a scaffold without tests yet) is verified with them there too."""
+    if task["kind"] != CODE:
+        return ""
+    return task.get("checks") or default
+
+
+def all_merged(state: dict) -> bool:
+    return bool(state["tasks"]) and all(t["status"] == MERGED for t in state["tasks"]) and not pending_gates(state)
+
+
+def final_due(state: dict) -> bool:
+    final = state.get("final") or {}
+    return bool(final.get("required")) and final.get("status") == PENDING and all_merged(state)
+
+
+def record_final(state: dict, ok: bool, output: str, command: str, max_fixes: int, actor: str) -> str | None:
+    """Outcome of the final checks. On failure, create a code task to fix them (at most `max_fixes`),
+    then give up: the human looks at it and runs `factory recheck`. Returns the id of the task created."""
+    final = state["final"]
+    final["output"] = output
+    if ok:
+        final["status"] = PASSED
+        state["events"].append({"at": now_iso(), "task": None, "from": PENDING, "to": PASSED, "by": actor,
+                                "note": "checks finaux passés"})
+        return None
+    if final["fixes"] >= max_fixes:
+        final["status"] = FAILED
+        state["events"].append({"at": now_iso(), "task": None, "from": PENDING, "to": FAILED, "by": actor,
+                                "note": f"checks finaux toujours en échec après {max_fixes} correction(s)"})
+        return None
+    final["fixes"] += 1
+    tid = f"final-{final['fixes']}"
+    inputs = [t["artifact"] for t in state["tasks"] if is_phase(t)]
+    state["tasks"].append(new_task(
+        tid, CODE,
+        desc=f"Every task is merged, but the final checks `{command}` fail on the integration branch. "
+             f"Find the root cause and fix the code (never the checks, never by skipping tests).\n\n"
+             f"Output of the failing run:\n```\n{output}\n```",
+        done_when=f"`{command}` passes; no check, threshold or test was weakened or skipped.",
+        spec=state["goal"]["spec"], checks=command, inputs=inputs,
+    ))
+    state["events"].append({"at": now_iso(), "task": tid, "from": None, "to": TODO, "by": actor,
+                            "note": "checks finaux en échec : tâche de correction créée"})
+    return tid
+
+
+def recheck(state: dict, actor: str) -> None:
+    """Human: run the final checks again (after fixing the integration by hand, for instance)."""
+    final = state.get("final") or {}
+    if not final.get("required"):
+        raise TransitionError("aucun check final configuré pour ce run")
+    if final["status"] == PENDING:
+        raise TransitionError("les checks finaux sont déjà en attente")
+    final["status"], final["fixes"] = PENDING, 0
+    state["events"].append({"at": now_iso(), "task": None, "from": FAILED, "to": PENDING, "by": actor,
+                            "note": "checks finaux relancés"})
+
+
 def pending_gates(state: dict) -> list[dict]:
     return [t for t in state["tasks"] if is_gate(t) and t["status"] == MERGED and not t["expanded"]]
 
 
 def goal_complete(state: dict) -> bool:
-    return bool(state["tasks"]) and all(t["status"] == MERGED for t in state["tasks"]) and not pending_gates(state)
+    final = state.get("final") or {}
+    return all_merged(state) and (not final.get("required") or final.get("status") == PASSED)

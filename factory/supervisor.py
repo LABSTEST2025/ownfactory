@@ -111,6 +111,8 @@ class Supervisor:
         with self.bb.modify() as s:
             for tid in tasks.release_expired(s, self.cfg.lease_minutes):
                 self.log(f"{tid} : bail expiré, tâche rendue")
+        if self._run_final_checks():
+            return True
         if self.role.kind == "reviewer":
             if self._finish_pending_merges():
                 return True
@@ -334,6 +336,51 @@ class Supervisor:
 
     # ---- merge (only the supervisor merges, only approved work) ------------
 
+    def _integration_green(self, task: dict, before: str) -> bool:
+        """Run the integration checks on the merge just made. On failure, undo the merge and send the
+        task back to its doer: the integration branch only ever holds work that passed them."""
+        cmd = tasks.integration_checks(task, self.cfg.integration_checks)
+        if not cmd:
+            return True
+        integ = self.lay.integration_wt
+        try:
+            ok, out = run_shell(cmd, integ)
+            gitops.remove_untracked(integ)
+        except BaseException:
+            gitops.reset_to(integ, before)   # never leave an unverified merge behind
+            raise
+        if ok:
+            return True
+        gitops.reset_to(integ, before)
+        reason = (f"une fois mergé dans l'intégration, ton travail fait échouer `{cmd}` (merge annulé). "
+                  "L'intégration a pu évoluer depuis ton départ : elle sera fusionnée dans ta branche au "
+                  f"prochain essai. Sortie :\n{out}")
+        self._error("integration_failed", f"`{cmd}` :\n{out}")
+        self.log(f"{task['id']} : checks d'intégration en échec, merge annulé")
+        self._apply(task["id"], tasks.APPROVED,
+                    lambda s, t: tasks.reject(s, t, self.agent_id, reason, self.cfg.max_attempts))
+        self._current = None
+        return False
+
+    def _run_final_checks(self) -> bool:
+        """Once every task is merged, run the final checks on the integration (any supervisor does it)."""
+        if not tasks.final_due(self.bb.read()):
+            return False
+        with file_lock(self.lay.merge_lock):
+            if not tasks.final_due(self.bb.read()):
+                return False
+            cmd, integ = self.cfg.final_checks, self.lay.integration_wt
+            self.log(f"checks finaux : `{cmd}`")
+            ok, out = run_shell(cmd, integ)
+            gitops.remove_untracked(integ)
+            if not ok:
+                self._error("final_checks_failed", f"`{cmd}` :\n{out}")
+            with self.bb.modify() as s:
+                created = tasks.record_final(s, ok, out, cmd, self.cfg.max_attempts, self.agent_id)
+            self.log("checks finaux passés" if ok else
+                     f"checks finaux en échec : {'tâche ' + created + ' créée' if created else 'abandon, voir `factory status`'}")
+            return True
+
     def _finish_pending_merges(self) -> bool:
         pending = [t["id"] for t in self.bb.read()["tasks"] if t["status"] == tasks.APPROVED]
         return any([self._merge(tid) for tid in pending])
@@ -344,8 +391,12 @@ class Supervisor:
                 return False
             task = tasks.get(self.bb.read(), tid)
             self._current, self._task = (tid, tasks.APPROVED), task
-            ok, info = gitops.merge_branch(self.lay.integration_wt, self.lay.task_branch(tid),
+            integ = self.lay.integration_wt
+            before = gitops.head(integ)
+            ok, info = gitops.merge_branch(integ, self.lay.task_branch(tid),
                                            f"factory: merge {tid} — {task['desc'].splitlines()[0][:60]}")
+            if ok and not self._integration_green(task, before):
+                return True
 
             def finish(s: dict, t: dict) -> None:
                 if ok:

@@ -134,6 +134,16 @@ def changed_files(wt: Path, base: str) -> list[str]:
     return [l for l in git(wt, "diff", "--name-only", f"{base}...HEAD").stdout.splitlines() if l]
 
 
+def head(wt: Path) -> str:
+    return git(wt, "rev-parse", "HEAD").stdout.strip()
+
+
+def reset_to(wt: Path, commit: str) -> None:
+    """Move the worktree's branch back to `commit` and drop every change and untracked file."""
+    git(wt, "reset", "--hard", commit)
+    git(wt, "clean", "-fd")
+
+
 def merge_branch(integration_wt: Path, branch: str, message: str) -> tuple[bool, str]:
     """Merge `branch` into the integration worktree. Returns (ok, commit sha or error)."""
     p = git(integration_wt, "merge", "--no-ff", "--no-edit", "-m", message, branch, check=False, identity=True)

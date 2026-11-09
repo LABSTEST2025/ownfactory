@@ -8,6 +8,7 @@
 FAKE_TASK_CHECKS=<cmd> makes the planner give task `a` its own checks.
 - phase roles (FACTORY_ARTIFACT set): write the artifact; FAKE_NO_ARTIFACT=1 skips it,
   FAKE_OUTSIDE_DOCS=1 also writes a file outside the docs directory.
+- coder on a `final-N` task also writes FIXED (what the tests' final checks look for).
 FAKE_PROMPT_DIR=<dir> saves each prompt as <dir>/<task-id>.<role>.txt.
 """
 
@@ -42,6 +43,8 @@ elif role == "planner":
         data["tasks"][0]["checks"] = os.environ["FAKE_TASK_CHECKS"]
 elif role == "coder":
     Path(f"{task_id}.txt").write_text(f"{task_id} attempt {attempt}\n")
+    if task_id.startswith("final-"):
+        Path("FIXED").write_text("fixed\n")
     data = {"status": "done", "summary": f"wrote {task_id}.txt"}
 else:
     if os.environ.get("FAKE_TAMPER"):

@@ -1,6 +1,7 @@
 """Full run on a throwaway git repo with a fake agent CLI (no LLM involved)."""
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -34,7 +35,7 @@ class EndToEndTest(unittest.TestCase):
         cfg_dir = self.tmp / "cfg"
         shutil.copytree(config.DEFAULTS_DIR, cfg_dir)
         text = (cfg_dir / "factory.toml").read_text()
-        text = text.replace('checks = ""', 'checks = "ls *.txt && mkdir -p build && touch build/out"')
+        text = text.replace('\nchecks = ""', '\nchecks = "ls *.txt && mkdir -p build && touch build/out"')
         text = text.replace('provider = "claude"', 'provider = "fake"')
         text += f'\n[providers.fake]\ncommand = ["{sys.executable}", "{FAKE}"]\nskills_flag = "--skill"\n'
         (cfg_dir / "factory.toml").write_text(text)
@@ -258,6 +259,88 @@ class EndToEndTest(unittest.TestCase):
         self.assertIn("branche supprimée : factory/task/P1-a  ⚠ travail non mergé abandonné", report)
         self.assertIn("branche supprimée : factory/task/P1", report)   # merged plan: no warning
         self.assertEqual(self.branches(), ["factory/integration", "main"])
+
+    # ---- integration and final checks ---------------------------------------
+
+    def set_factory(self, **values):
+        text = self.cfg_path.read_text()
+        for key, value in values.items():
+            line = f'{key} = "{value}"'
+            text, n = re.subn(rf"^{key} = .*$", line, text, count=1, flags=re.M)
+            if not n:
+                text = text.replace("[factory]\n", f"[factory]\n{line}\n", 1)
+        self.cfg_path.write_text(text)
+
+    def test_merge_breaking_the_integration_is_undone_and_sent_back(self):
+        self.set_factory(integration_checks="test ! -f P1-b.txt")      # P1-b is incompatible once merged
+        project.init(self.repo, "goal.md", self.cfg_path, phases=[])
+        planner, coder, reviewer = self.sup("planner"), self.sup("coder"), self.sup("reviewer")
+        planner.run_once()
+        reviewer.run_once()
+        project.proceed(self.repo, "P1")
+        for _ in range(4):                                             # P1-a: reject, retry, merge
+            reviewer.run_once() or coder.run_once()
+        self.assertEqual(self.status("P1-a"), tasks.MERGED)
+        integ = Layout(self.repo).integration_wt
+        head = gitops.head(integ)
+        coder.run_once()                                               # P1-b passes its own checks
+        self.assertEqual(self.status("P1-b"), tasks.TO_REVIEW)
+        reviewer.run_once()                                            # approved, merged, then undone
+        b = tasks.get(self.state(), "P1-b")
+        self.assertEqual((b["status"], b["attempt"]), (tasks.TODO, 1))
+        self.assertIn("merge annulé", b["feedback"][-1]["reason"])
+        self.assertEqual(gitops.head(integ), head)
+        self.assertFalse((integ / "P1-b.txt").exists())
+        self.assertTrue(gitops.is_clean(integ))
+        [err] = self.errors(kind="integration_failed")
+        self.assertEqual((err["task"], err["family"]), ("P1-b", "projet"))
+
+    def test_failing_final_checks_create_a_fix_task_until_they_pass(self):
+        self.set_factory(final_checks="test -f FIXED")
+        project.init(self.repo, "goal.md", self.cfg_path, phases=[])
+        planner, coder, reviewer = self.sup("planner"), self.sup("coder"), self.sup("reviewer")
+        planner.run_once()
+        reviewer.run_once()
+        project.proceed(self.repo, "P1")
+        for _ in range(8):
+            if tasks.all_merged(self.state()):
+                break
+            reviewer.run_once() or coder.run_once()
+        self.assertTrue(tasks.all_merged(self.state()))
+        self.assertFalse(tasks.goal_complete(self.state()))           # final checks not run yet
+        self.assertIn("checks finaux en attente", project.status_text(self.repo))
+        self.assertTrue(coder.run_once())                             # any supervisor runs them: they fail
+        fix = tasks.get(self.state(), "final-1")
+        self.assertEqual((fix["kind"], fix["checks"]), ("code", "test -f FIXED"))
+        self.assertEqual(len(self.errors(kind="final_checks_failed")), 1)
+        coder.run_once()
+        reviewer.run_once()
+        self.assertEqual(self.status("final-1"), tasks.MERGED)
+        self.assertTrue(reviewer.run_once())                          # final checks again: pass
+        self.assertTrue(tasks.goal_complete(self.state()))
+        self.assertEqual(self.state()["final"]["status"], tasks.PASSED)
+
+    def test_init_requires_mechanical_checks_unless_waived(self):
+        self.cfg_path.write_text(self.cfg_path.read_text().replace(
+            'checks = "ls *.txt && mkdir -p build && touch build/out"', 'checks = ""'))
+        with self.assertRaises(project.ProjectError) as cm:
+            project.init(self.repo, "goal.md", self.cfg_path, phases=[])
+        self.assertIn("--no-checks", str(cm.exception))
+        self.assertFalse(Layout(self.repo).dir.exists())
+        project.init(self.repo, "goal.md", self.cfg_path, phases=[], allow_no_checks=True)
+
+    def test_doer_is_told_to_run_the_checks_itself(self):
+        prompts = self.tmp / "prompts"
+        prompts.mkdir()
+        project.init(self.repo, "goal.md", self.cfg_path, phases=[])
+        self.sup("planner").run_once()
+        self.sup("reviewer").run_once()
+        project.proceed(self.repo, "P1")
+        with mock.patch.dict(os.environ, {"FAKE_PROMPT_DIR": str(prompts)}):
+            self.sup("coder").run_once()
+        text = (prompts / "P1-a.coder.txt").read_text()
+        self.assertIn("Before writing the result file, run `ls *.txt && mkdir -p build && touch build/out` yourself", text)
+        self.assertIn("runs on the integration branch", text)
 
     # ---- upstream phases (BMAD-style) ---------------------------------------
 

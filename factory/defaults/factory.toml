@@ -7,10 +7,28 @@ integration_branch = "factory/integration"
 core_contract = "contracts/CORE.md"
 max_attempts = 3            # tentatives d'un doer (et revues invalides) avant BLOCKED : circuit breaker
 lease_minutes = 120         # une tâche réclamée depuis plus longtemps est rendue (agent crashé)
-checks = ""                 # plancher mécanique avant revue des tâches code, ex. "make test"
+# Checks mécaniques : les capteurs sont DÉFINIS DANS LE PROJET (ruff, eslint, pyright, tsc, pytest,
+# vitest, semgrep, dependency-cruiser, jscpd…, orchestrés par lefthook ou un Makefile) ; la factory
+# ne connaît que les commandes. Le superviseur commite avec --no-verify : les hooks git du projet ne
+# se déclenchent jamais tout seuls, d'où l'appel explicite (ex. `lefthook run pre-commit --all-files`).
+# L'agent reçoit la commande et doit la lancer lui-même avant de finir ; le superviseur la relance
+# ensuite et décide sur son seul code de retour.
+#
+# checks : chaque tâche code, avant revue. Obligatoire : `factory init` refuse un run sans checks,
+#   sauf `--no-checks`. Ex. "lefthook run pre-commit --all-files" ou "make check".
 # Une tâche du plan peut fournir ses propres `checks` qui remplacent ceux-ci (ex. squelette sans
 # test : sous Python >= 3.12, `unittest discover` sort en 5 quand aucun test ne tourne). Ce
-# remplacement est jugé par le reviewer du plan et signalé par `factory status` avant `proceed`.
+# remplacement est jugé par le reviewer du plan et signalé par `factory status` avant `proceed` ;
+# il vaut aussi pour la vérification d'intégration de cette tâche.
+checks = ""
+# integration_checks : après chaque merge d'une tâche code, dans l'intégration (sous le verrou de
+#   merge). Échec -> merge annulé, tâche renvoyée à son coder : l'intégration reste toujours verte.
+#   Par défaut, la même commande que `checks` ; "" pour désactiver. Ex. "lefthook run pre-push".
+# integration_checks = "lefthook run pre-push"
+# final_checks : une fois tout mergé, avant que l'objectif soit déclaré terminé (e2e, critères
+#   d'acceptation, audit des dépendances). Échec -> une tâche code `final-N` est créée pour corriger,
+#   au plus max_attempts fois ; ensuite l'humain corrige et lance `factory recheck`. "" = aucun.
+final_checks = ""
 post_worktree = ""          # préparation de chaque worktree neuf, ex. "uv sync" ou "npm ci"
 review_diff_limit = 60000   # taille max (caractères) du diff injecté dans le prompt du reviewer
 

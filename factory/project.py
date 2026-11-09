@@ -23,8 +23,10 @@ def require_human() -> None:
         raise ProjectError("commande réservée à l'humain (lancée depuis une session d'agent)")
 
 
-def init(root: Path, goal: str, config_path: Path | None = None, phases: list[str] | None = None) -> Layout:
-    """`phases`: upstream phases of this run (None: every phase the config declares, []: straight to the plan)."""
+def init(root: Path, goal: str, config_path: Path | None = None, phases: list[str] | None = None,
+         allow_no_checks: bool = False) -> Layout:
+    """`phases`: upstream phases of this run (None: every phase the config declares, []: straight to the plan).
+    A run without mechanical checks is refused unless `allow_no_checks`: reviews alone are not a floor."""
     lay = Layout(root)
     if lay.dir.exists():
         raise ProjectError(f"{lay.dir} existe déjà : supprimez-le (et `git worktree prune`) pour repartir de zéro")
@@ -38,7 +40,12 @@ def init(root: Path, goal: str, config_path: Path | None = None, phases: list[st
     if not gitops.is_committed(root, str(goal_rel)):
         raise ProjectError(f"{goal_rel} doit être suivi par git et commité (les worktrees partent des commits)")
 
-    config.load(config_path or config.DEFAULT_CONFIG).select_phases(phases)  # validate before touching anything
+    source = config.load(config_path or config.DEFAULT_CONFIG)  # validate before touching anything
+    source.select_phases(phases)
+    if not source.checks.strip() and not allow_no_checks:
+        raise ProjectError("aucun check mécanique configuré ([factory] checks est vide) : renseignez la commande "
+                           "du projet (ex. `lefthook run pre-commit --all-files`, `make check`) dans une config "
+                           "passée par --config, ou lancez le run sans checks avec --no-checks")
     cfg = config.freeze(config_path or config.DEFAULT_CONFIG, lay.dir)
     for rel, cmd in cfg.skills_setup.items():
         p = subprocess.run(["bash", "-c", cmd], cwd=cfg.base_dir / rel, capture_output=True, text=True)
@@ -53,7 +60,7 @@ def init(root: Path, goal: str, config_path: Path | None = None, phases: list[st
 
     selected = [{"name": ph.name, "artifact": ph.artifact, "desc": ph.desc, "done_when": ph.done_when}
                 for ph in cfg.select_phases(phases)]
-    state = tasks.new_state(str(goal_rel), selected)
+    state = tasks.new_state(str(goal_rel), selected, final_checks=bool(cfg.final_checks.strip()))
     state["tasks"].append(tasks.first_task(state))
     Blackboard(lay.state).create(state)
     return lay
@@ -73,6 +80,13 @@ def revise(root: Path, task_id: str, note: str) -> None:
     bb = Blackboard(Layout(root).state)
     with bb.modify() as s:
         tasks.revise(s, tasks.get(s, task_id), "human", note)
+
+
+def recheck(root: Path) -> None:
+    """Human: run the final checks again on the next supervisor round."""
+    require_human()
+    with Blackboard(Layout(root).state).modify() as s:
+        tasks.recheck(s, "human")
 
 
 def unblock(root: Path, task_id: str, note: str) -> None:
@@ -162,6 +176,14 @@ def status_text(root: Path) -> str:
         if t["status"] == tasks.BLOCKED:
             reason = t["feedback"][-1]["reason"] if t["feedback"] else "?"
             lines.append(f"\n✗ {t['id']} BLOCKED : {reason[:300]}\n  puis `factory unblock {t['id']} --note \"...\"`")
+    final = s.get("final") or {}
+    if final.get("required") and tasks.all_merged(s):
+        if final["status"] == tasks.PENDING:
+            lines.append("\n… Tout est mergé : checks finaux en attente (lancés par le prochain superviseur)")
+        elif final["status"] == tasks.FAILED:
+            out = "\n".join((final.get("output") or "").splitlines()[-15:])
+            lines.append(f"\n✗ Checks finaux en échec après {final['fixes']} tâche(s) de correction :\n{out}\n"
+                         "  corrigez dans .factory/worktrees/_integration (ou la config), puis `factory recheck`")
     n = len(errors.load_all(Layout(root).errors))
     if n:
         lines.append(f"\n⚠ {n} erreur(s) enregistrée(s) dans .factory/errors/ : `factory errors`")

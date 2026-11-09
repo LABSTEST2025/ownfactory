@@ -49,6 +49,8 @@ class Config:
     max_attempts: int
     lease_minutes: int
     checks: str
+    integration_checks: str     # after each code merge, in the integration worktree ("" = off)
+    final_checks: str           # once every task is merged, before the goal counts as done ("" = off)
     post_worktree: str
     review_diff_limit: int
     plan_to_code: str
@@ -192,6 +194,8 @@ def load(path: Path) -> Config:
         max_attempts=f.get("max_attempts", 3),
         lease_minutes=f.get("lease_minutes", 120),
         checks=f.get("checks", ""),
+        integration_checks=f.get("integration_checks", f.get("checks", "")),
+        final_checks=f.get("final_checks", ""),
         post_worktree=f.get("post_worktree", ""),
         review_diff_limit=f.get("review_diff_limit", 60000),
         plan_to_code=trigger,
