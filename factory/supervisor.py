@@ -218,7 +218,7 @@ class Supervisor:
 
         result_path = wt / results.RESULT_FILE
         result_path.unlink(missing_ok=True)
-        prompt = prompts.doer_prompt(self.cfg, self.role, task, str(result_path))
+        prompt = prompts.doer_prompt(self.cfg, self.role, task, str(result_path), tasks.pipeline(self.bb.read()))
         try:
             _, timed_out = self._run_agent(prompt, task, wt, result_path)
         except ProviderUnavailable as e:
@@ -294,7 +294,8 @@ class Supervisor:
         result_path = wt / results.RESULT_FILE
         result_path.unlink(missing_ok=True)
         stat, diff = gitops.diff_since(wt, self.cfg.integration_branch)
-        prompt = prompts.review_prompt(self.cfg, self.role, task, str(result_path), stat, diff)
+        prompt = prompts.review_prompt(self.cfg, self.role, task, str(result_path), stat, diff,
+                                       tasks.pipeline(self.bb.read()))
         try:
             _, timed_out = self._run_agent(prompt, task, wt, result_path)
         except ProviderUnavailable as e:

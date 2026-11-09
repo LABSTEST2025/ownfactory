@@ -288,6 +288,8 @@ class EndToEndTest(unittest.TestCase):
             self.assertEqual((prd["status"], prd["attempt"]), (tasks.TODO, 0))
             pm.run_once()
             self.assertIn("add NFRs", (prompts / "prd.pm.txt").read_text())
+            self.assertIn("Pipeline of this run: analysis → **prd** (you are here) → architecture → plan → code",
+                          (prompts / "prd.pm.txt").read_text())     # ux is not in this run
             reviewer.run_once()
             self.assertEqual(self.status("prd"), tasks.MERGED)
             self.assertEqual(project.proceed(self.repo, "prd"), ["architecture"])   # ux skipped for this run
@@ -309,6 +311,7 @@ class EndToEndTest(unittest.TestCase):
                 reviewer.run_once() or coder.run_once()
         self.assertTrue(tasks.goal_complete(self.state()))
         self.assertIn("`docs/factory/architecture.md`", (prompts / "P1-b.coder.txt").read_text())
+        self.assertIn("→ **code** (you are here)", (prompts / "P1-b.reviewer.txt").read_text())
         integ = Layout(self.repo).integration_wt
         self.assertEqual((integ / "docs/factory/prd.md").read_text(), "# prd attempt 1\n")   # revised version
         self.assertTrue((integ / "P1-b.txt").exists())

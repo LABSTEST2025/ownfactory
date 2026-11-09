@@ -54,7 +54,15 @@ def _inputs(task: dict) -> str:
               "report `blocked` with the contradiction instead of silently deviating.")
 
 
-def _header(cfg: Config, role: Role, task: dict) -> str:
+def _pipeline(task: dict, steps: list[str]) -> str:
+    shown = " → ".join(f"**{s}** (you are here)" if s == task["kind"] else s for s in steps)
+    return (f"- Pipeline of this run: {shown}\n"
+            "  Steps not listed do not exist in this run: never defer a decision to them (e.g. \"the UX phase "
+            "will decide\"). Settle it yourself if it belongs to your role, or hand it explicitly to a listed "
+            "later step.")
+
+
+def _header(cfg: Config, role: Role, task: dict, steps: list[str]) -> str:
     deps = ", ".join(task["depends"]) or "none"
     return "\n\n".join(p for p in [
         "# CONTRACT\n\n" + cfg.contract_text(cfg.core_contract),
@@ -62,14 +70,14 @@ def _header(cfg: Config, role: Role, task: dict) -> str:
         "# YOUR TASK",
         f"- Task id: {task['id']} (kind: {task['kind']}, attempt {task['attempt']}/{cfg.max_attempts})\n"
         f"- Goal spec: `{task['spec']}` (path relative to the current directory — read it)\n"
-        f"- Dependencies already merged into this branch: {deps}",
+        f"- Dependencies already merged into this branch: {deps}\n" + _pipeline(task, steps),
         _inputs(task),
         f"## Description\n{task['desc']}",
         f"## Done when\n{task['done_when']}",
     ] if p)
 
 
-def doer_prompt(cfg: Config, role: Role, task: dict, result_path: str) -> str:
+def doer_prompt(cfg: Config, role: Role, task: dict, result_path: str, steps: list[str]) -> str:
     schema = DOER_PLAN_SCHEMA if task["kind"] == "plan" else DOER_CODE_SCHEMA
     cmd = effective_checks(task, cfg.checks)
     checks = f"\n- After you stop, the supervisor runs `{cmd}`; failure sends the task back to you." if cmd else ""
@@ -85,14 +93,15 @@ def doer_prompt(cfg: Config, role: Role, task: dict, result_path: str) -> str:
         f"- Before you stop, write ONLY this JSON object to `{result_path}`:\n\n```json\n{schema}\n```\n"
         "- Without a valid result file your attempt counts as failed."
     )
-    return "\n\n".join(p for p in [_header(cfg, role, task), _feedback(task), finish] if p)
+    return "\n\n".join(p for p in [_header(cfg, role, task, steps), _feedback(task), finish] if p)
 
 
-def review_prompt(cfg: Config, role: Role, task: dict, result_path: str, stat: str, diff: str) -> str:
+def review_prompt(cfg: Config, role: Role, task: dict, result_path: str, stat: str, diff: str,
+                  steps: list[str]) -> str:
     if len(diff) > cfg.review_diff_limit:
         diff = diff[: cfg.review_diff_limit] + "\n[... diff truncated: read the files directly ...]"
     sections = [
-        _header(cfg, role, task),
+        _header(cfg, role, task, steps),
         f"## Doer's summary (claims to verify, not evidence)\n{task['summary'] or '(none)'}",
     ]
     if task["kind"] == "plan":

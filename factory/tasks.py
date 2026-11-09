@@ -111,6 +111,11 @@ def first_task(state: dict) -> dict:
     return phase_task(state["phases"][0], spec) if state.get("phases") else plan_task(spec)
 
 
+def pipeline(state: dict) -> list[str]:
+    """Steps of this run, in order: its upstream phases, then the plan and the code."""
+    return [ph["name"] for ph in state.get("phases", [])] + [PLAN, CODE]
+
+
 def is_phase(task: dict) -> bool:
     return bool(task.get("artifact"))
 
