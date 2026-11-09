@@ -55,5 +55,66 @@ class PhaseConfigTest(unittest.TestCase):
             cfg.select_phases(["prd"])
 
 
+class SkillsConfigTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.cfg_dir = self.tmp / "cfg"
+        shutil.copytree(config.DEFAULTS_DIR, self.cfg_dir)
+        skill = self.cfg_dir / "skills" / "ui"
+        (skill / ".git").mkdir(parents=True)
+        (skill / ".git" / "HEAD").write_text("x")
+        (skill / "node_modules").mkdir()
+        (skill / "SKILL.md").write_text("---\nname: ui\ndescription: d\n---\nbody\n")
+        (skill / "references").mkdir()
+        (skill / "references" / "a.md").write_text("ref")
+        self.path = self.cfg_dir / "factory.toml"
+        self.text = self.path.read_text()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def with_skills(self, skills='["skills/ui"]', text=None):
+        text = (text or self.text).replace('contract = "contracts/pm.md"',
+                                          f'contract = "contracts/pm.md"\nskills = {skills}')
+        self.path.write_text(text)
+
+    def test_freeze_copies_skills_and_builds_the_command(self):
+        self.with_skills()
+        cfg = config.freeze(self.path, self.tmp / "frozen")
+        frozen = self.tmp / "frozen" / "skills" / "ui"
+        self.assertEqual((frozen / "references" / "a.md").read_text(), "ref")
+        self.assertFalse((frozen / ".git").exists())
+        self.assertFalse((frozen / "node_modules").exists())
+        cmd = cfg.agent_command(cfg.roles["pm"])
+        self.assertEqual(cmd[-2:], ["--plugin-dir", str(frozen.resolve())])
+        self.assertNotIn("--plugin-dir", cfg.agent_command(cfg.roles["planner"]))
+
+    def test_default_skills(self):
+        cfg = config.load(self.path)
+        self.assertEqual(cfg.roles["ux-designer"].skills, ("skills/ux-mockups", "skills/frontend-design"))
+        self.assertEqual(cfg.roles["coder"].skills, ("skills/frontend-design",))
+        self.assertEqual(cfg.roles["planner"].skills, ())
+        self.assertIn("--plugin-dir", cfg.agent_command(cfg.roles["ux-designer"]))
+
+    def test_skills_setup_must_target_a_used_skill(self):
+        self.with_skills(text=self.text + '\n[skills_setup]\n"skills/ui" = "true"\n')
+        self.assertEqual(config.load(self.path).skills_setup, {"skills/ui": "true"})
+        self.path.write_text(self.text + '\n[skills_setup]\n"skills/other" = "true"\n')
+        with self.assertRaises(config.ConfigError):
+            config.load(self.path)
+
+    def test_invalid_skills(self):
+        cases = [
+            ('["skills/missing"]', None),                                        # no SKILL.md
+            ('["../outside"]', None),
+            ('"skills/ui"', None),                                               # not a list
+            ('["skills/ui"]', self.text.replace('skills_flag = "--plugin-dir"', "")),   # provider can't load skills
+        ]
+        for skills, text in cases:
+            with self.subTest(skills=skills), self.assertRaises(config.ConfigError):
+                self.with_skills(skills, text)
+                config.load(self.path)
+
+
 if __name__ == "__main__":
     unittest.main()

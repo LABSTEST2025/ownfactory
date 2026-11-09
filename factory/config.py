@@ -28,6 +28,7 @@ class Role:
     provider: str
     contract: str
     timeout_minutes: int
+    skills: tuple[str, ...] = ()    # skill folders (each with a SKILL.md), relative to the config
 
 
 @dataclass(frozen=True)
@@ -54,7 +55,9 @@ class Config:
     docs_dir: str
     phases: dict[str, Phase]    # declaration order = pipeline order
     providers: dict[str, list[str]]
+    skills_flags: dict[str, str]    # provider -> CLI flag that loads one skill folder (e.g. --plugin-dir)
     roles: dict[str, Role]
+    skills_setup: dict[str, str]    # skill folder -> install command, run by `init` in the frozen copy
     pool: dict[str, int]
 
     def contract_text(self, rel: str) -> str:
@@ -78,6 +81,16 @@ class Config:
     def referenced_files(self) -> list[str]:
         files = [self.core_contract] + [r.contract for r in self.roles.values()]
         return sorted(set(files))
+
+    def referenced_dirs(self) -> list[str]:
+        return sorted({s for r in self.roles.values() for s in r.skills})
+
+    def agent_command(self, role: Role) -> list[str]:
+        """Provider command for a role, with one skills flag per skill folder (absolute paths)."""
+        cmd = list(self.providers[role.provider])
+        for rel in role.skills:
+            cmd += [self.skills_flags[role.provider], str((self.base_dir / rel).resolve())]
+        return cmd
 
 
 def _require(cond: bool, msg: str) -> None:
@@ -106,11 +119,16 @@ def load(path: Path) -> Config:
     roles_raw = data.get("roles", {})
 
     providers: dict[str, list[str]] = {}
+    skills_flags: dict[str, str] = {}
     for name, p in providers_raw.items():
         cmd = p.get("command")
         _require(isinstance(cmd, list) and cmd and all(isinstance(c, str) and c for c in cmd),
                  f"providers.{name}.command doit être une liste de chaînes non vide")
         providers[name] = list(cmd)
+        flag = p.get("skills_flag")
+        if flag is not None:
+            _require(isinstance(flag, str) and flag.startswith("-"), f"providers.{name}.skills_flag doit être une option, ex. \"--plugin-dir\"")
+            skills_flags[name] = flag
 
     pipeline = data.get("pipeline", {})
     docs_dir = _safe_rel(pipeline.get("docs_dir", "docs/factory"), "pipeline.docs_dir").rstrip("/")
@@ -140,11 +158,24 @@ def load(path: Path) -> Config:
         contract = _safe_rel(r.get("contract", ""), f"roles.{name}.contract")
         timeout = r.get("timeout_minutes", 60)
         _require(isinstance(timeout, int) and timeout > 0, f"roles.{name}.timeout_minutes doit être > 0")
-        roles[name] = Role(name, kind, works_on, provider, contract, timeout)
+        skills = r.get("skills", [])
+        _require(isinstance(skills, list) and all(isinstance(x, str) for x in skills),
+                 f"roles.{name}.skills doit être une liste de dossiers")
+        skills = tuple(_safe_rel(x.rstrip("/"), f"roles.{name}.skills") for x in skills)
+        _require(not skills or provider in skills_flags,
+                 f"roles.{name}.skills : le provider {provider!r} n'a pas de skills_flag (il ne sait pas charger de skill)")
+        roles[name] = Role(name, kind, works_on, provider, contract, timeout, skills)
 
     for kind in task_kinds:
         _require(any(r.kind == "doer" and kind in r.works_on for r in roles.values()), f"aucun rôle doer ne traite les tâches {kind!r}")
         _require(any(r.kind == "reviewer" and kind in r.works_on for r in roles.values()), f"aucun rôle reviewer ne relit les tâches {kind!r}")
+
+    skills_setup = data.get("skills_setup", {})
+    used = {s for r in roles.values() for s in r.skills}
+    for rel, cmd in skills_setup.items():
+        _require(rel.rstrip("/") in used, f"skills_setup.{rel!r} : aucun rôle n'utilise ce skill")
+        _require(isinstance(cmd, str) and bool(cmd.strip()), f"skills_setup.{rel!r} doit être une commande non vide")
+    skills_setup = {rel.rstrip("/"): cmd for rel, cmd in skills_setup.items()}
 
     pool = {k: v for k, v in data.get("pool", {}).items()}
     for name, n in pool.items():
@@ -167,7 +198,9 @@ def load(path: Path) -> Config:
         docs_dir=docs_dir,
         phases=phases,
         providers=providers,
+        skills_flags=skills_flags,
         roles=roles,
+        skills_setup=skills_setup,
         pool=pool,
     )
     _require(bool(cfg.integration_branch), "factory.integration_branch est vide")
@@ -175,6 +208,8 @@ def load(path: Path) -> Config:
     _require(isinstance(cfg.lease_minutes, int) and cfg.lease_minutes >= 1, "factory.lease_minutes doit être >= 1")
     for rel in cfg.referenced_files():
         _require((cfg.base_dir / rel).is_file(), f"fichier de contrat introuvable : {cfg.base_dir / rel}")
+    for rel in cfg.referenced_dirs():
+        _require((cfg.base_dir / rel / "SKILL.md").is_file(), f"skill introuvable (pas de SKILL.md) : {cfg.base_dir / rel}")
     return cfg
 
 
@@ -187,4 +222,9 @@ def freeze(source: Path, target_dir: Path) -> Config:
         dest = target_dir / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(cfg.base_dir / rel, dest)
+    for rel in cfg.referenced_dirs():
+        dest = target_dir / rel
+        if dest.exists():
+            shutil.rmtree(dest)
+        shutil.copytree(cfg.base_dir / rel, dest, ignore=shutil.ignore_patterns(".git", "node_modules"))
     return load(target_dir / "config.toml")

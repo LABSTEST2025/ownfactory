@@ -7,6 +7,7 @@ from pathlib import Path
 
 DIRNAME = ".factory"
 ARCHIVE_DIRNAME = ".factory-runs"   # finished runs moved here by `factory clean`
+SCRATCH_DIRNAME = ".factory-scratch"  # agents' throwaway files (screenshots, films), never committed
 
 
 @dataclass(frozen=True)

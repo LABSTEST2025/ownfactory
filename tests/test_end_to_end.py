@@ -36,7 +36,7 @@ class EndToEndTest(unittest.TestCase):
         text = (cfg_dir / "factory.toml").read_text()
         text = text.replace('checks = ""', 'checks = "ls *.txt && mkdir -p build && touch build/out"')
         text = text.replace('provider = "claude"', 'provider = "fake"')
-        text += f'\n[providers.fake]\ncommand = ["{sys.executable}", "{FAKE}"]\n'
+        text += f'\n[providers.fake]\ncommand = ["{sys.executable}", "{FAKE}"]\nskills_flag = "--skill"\n'
         (cfg_dir / "factory.toml").write_text(text)
         self.cfg_path = cfg_dir / "factory.toml"
         self.quiet = mock.patch("builtins.print")
@@ -339,6 +339,48 @@ class EndToEndTest(unittest.TestCase):
         with self.assertRaises(config.ConfigError):
             project.init(self.repo, "goal.md", self.cfg_path, phases=["design"])
         self.assertFalse(Layout(self.repo).dir.exists())
+
+    def test_role_skills_are_frozen_and_passed_to_the_agent(self):
+        skill = self.cfg_path.parent / "skills" / "spec"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("---\nname: spec\ndescription: d\n---\n")
+        text = self.cfg_path.read_text()
+        text = text.replace('contract = "contracts/pm.md"', 'contract = "contracts/pm.md"\nskills = ["skills/spec"]')
+        self.cfg_path.write_text(text)
+        project.init(self.repo, "goal.md", self.cfg_path, phases=["prd"])
+        shutil.rmtree(skill)                                    # the run uses its frozen copy
+        prompts = self.tmp / "prompts"
+        prompts.mkdir()
+        with mock.patch.dict(os.environ, {"FAKE_PROMPT_DIR": str(prompts)}):
+            self.sup("pm").run_once()
+        frozen = (Layout(self.repo).dir / "skills" / "spec").resolve()
+        self.assertEqual((prompts / "prd.pm.argv").read_text().splitlines(), ["--skill", str(frozen)])
+        self.assertEqual(self.status("prd"), tasks.TO_REVIEW)
+
+    def test_skills_setup_runs_in_the_frozen_copy_and_failure_aborts_init(self):
+        skill = self.cfg_path.parent / "skills" / "anim"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("---\nname: anim\ndescription: d\n---\n")
+        base = self.cfg_path.read_text().replace('skills = ["skills/frontend-design"]   #',
+                                                 'skills = ["skills/anim"]   #')
+        self.cfg_path.write_text(base + '\n[skills_setup]\n"skills/anim" = "echo boom >&2; exit 1"\n')
+        with self.assertRaises(project.ProjectError) as cm:
+            project.init(self.repo, "goal.md", self.cfg_path, phases=[])
+        self.assertIn("boom", str(cm.exception))
+        self.assertFalse(Layout(self.repo).dir.exists())         # nothing half-initialised
+        sh(self.repo, "worktree", "prune")
+        self.cfg_path.write_text(base + '\n[skills_setup]\n"skills/anim" = "touch installed"\n')
+        project.init(self.repo, "goal.md", self.cfg_path, phases=[])
+        self.assertTrue((Layout(self.repo).dir / "skills" / "anim" / "installed").exists())
+        self.assertFalse((skill / "installed").exists())         # the source is untouched
+
+    def test_scratch_dir_is_never_committed(self):
+        project.init(self.repo, "goal.md", self.cfg_path, phases=[])
+        wt = Layout(self.repo).task_wt("P1")
+        gitops.ensure_worktree(self.repo, wt, "factory/task/P1", base="factory/integration")
+        (wt / ".factory-scratch").mkdir()
+        (wt / ".factory-scratch" / "shot.png").write_text("x")
+        self.assertFalse(gitops.commit_all(wt, "nothing to commit"))
 
     def test_init_refuses_uncommitted_goal(self):
         (self.repo / "other.md").write_text("x")

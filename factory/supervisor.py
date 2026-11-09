@@ -160,7 +160,7 @@ class Supervisor:
     # ---- agent execution --------------------------------------------------
 
     def _run_agent(self, prompt: str, task: dict, wt: Path, result_path: Path) -> tuple[int, bool]:
-        cmd = self.cfg.providers[self.role.provider]
+        cmd = self.cfg.agent_command(self.role)
         env = os.environ | {
             "FACTORY_ROLE": self.role.name,
             "FACTORY_AGENT_ID": self.agent_id,

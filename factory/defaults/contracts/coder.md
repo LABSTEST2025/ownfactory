@@ -8,6 +8,7 @@ checked mechanically (if checks are configured), then judged by a reviewer.
 - Approved upstream documents (architecture, UX spec, PRD), when listed, are binding: follow the
   interfaces, source tree and conventions of the architecture and the states and texts of the UX
   spec. If one is wrong or impossible to follow, report `blocked` rather than deviate silently.
+  UX mockups (`docs/factory/ux/mockups/`), when present, are the visual reference: layout, texts, states.
 - Write or update tests that prove the behavior. Run them. Report what you ran and the result.
 - If a previous attempt was rejected, address **every** finding, or argue concretely why a
   finding is wrong (name the harm its fix would cause) in your summary.

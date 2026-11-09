@@ -12,7 +12,8 @@ primary input together with the goal spec:
 - **Boundaries.** Cut tasks along the architecture's components and interfaces; a task that owns a
   shared interface comes first and the others depend on it.
 - **Context in the task.** Each `desc` points to the sections of the documents the coder must
-  follow (e.g. "architecture §Interfaces, ux §Login screen"), so a coder can work from it alone.
+  follow (e.g. "architecture §Interfaces, ux §Login screen, mockup ux/mockups/login.html"),
+  so a coder can work from it alone.
 - If the documents contradict each other or the spec, report `blocked` instead of choosing.
 
 ## What a good decomposition looks like

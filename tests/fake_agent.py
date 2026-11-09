@@ -22,6 +22,7 @@ task_id = os.environ["FACTORY_TASK_ID"]
 artifact = os.environ.get("FACTORY_ARTIFACT")
 if os.environ.get("FAKE_PROMPT_DIR"):
     Path(os.environ["FAKE_PROMPT_DIR"], f"{task_id}.{role}.txt").write_text(prompt)
+    Path(os.environ["FAKE_PROMPT_DIR"], f"{task_id}.{role}.argv").write_text("\n".join(sys.argv[1:]))
 attempt = int(os.environ["FACTORY_ATTEMPT"])
 result = Path(os.environ["FACTORY_RESULT_FILE"])
 

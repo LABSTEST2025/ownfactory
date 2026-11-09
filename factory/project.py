@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
 import time
 from pathlib import Path
 
 from factory import config, errors, gitops, results, tasks
-from factory.layout import ARCHIVE_DIRNAME, DIRNAME, Layout
+from factory.layout import ARCHIVE_DIRNAME, DIRNAME, SCRATCH_DIRNAME, Layout
 from factory.state import Blackboard
 
 
@@ -39,7 +40,13 @@ def init(root: Path, goal: str, config_path: Path | None = None, phases: list[st
 
     config.load(config_path or config.DEFAULT_CONFIG).select_phases(phases)  # validate before touching anything
     cfg = config.freeze(config_path or config.DEFAULT_CONFIG, lay.dir)
-    gitops.add_excludes(root, [f"{DIRNAME}/", f"{ARCHIVE_DIRNAME}/", results.RESULT_FILE])
+    for rel, cmd in cfg.skills_setup.items():
+        p = subprocess.run(["bash", "-c", cmd], cwd=cfg.base_dir / rel, capture_output=True, text=True)
+        if p.returncode != 0:
+            shutil.rmtree(lay.dir)
+            out = "\n".join((p.stdout + p.stderr).strip().splitlines()[-20:])
+            raise ProjectError(f"installation du skill {rel} échouée (`{cmd}`) :\n{out}")
+    gitops.add_excludes(root, [f"{DIRNAME}/", f"{ARCHIVE_DIRNAME}/", f"{SCRATCH_DIRNAME}/", results.RESULT_FILE])
     if not gitops.branch_exists(root, cfg.integration_branch):
         gitops.git(root, "branch", cfg.integration_branch, "HEAD")
     gitops.ensure_worktree(root, lay.integration_wt, cfg.integration_branch, base=cfg.integration_branch)

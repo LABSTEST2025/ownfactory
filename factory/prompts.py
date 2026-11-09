@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 from factory.config import Config, Role
+from factory.layout import SCRATCH_DIRNAME
 from factory.tasks import effective_checks, is_phase
 
 DOER_CODE_SCHEMA = """{
@@ -90,6 +91,7 @@ def doer_prompt(cfg: Config, role: Role, task: dict, result_path: str, steps: li
         "# HOW TO FINISH\n"
         "- The current directory is your git worktree. Work only here.\n"
         "- Do NOT commit or change branches: the supervisor commits your changes when you stop." + checks + "\n"
+        f"- Throwaway files (screenshots, films, experiments) go in `{SCRATCH_DIRNAME}/`: it is never committed.\n"
         f"- Before you stop, write ONLY this JSON object to `{result_path}`:\n\n```json\n{schema}\n```\n"
         "- Without a valid result file your attempt counts as failed."
     )

@@ -50,9 +50,12 @@ criteria are all covered; nothing out of scope sneaks in."""
 artifact = "docs/factory/ux.md"
 gate = "auto"
 desc = """Design the user experience of every interface the product exposes (GUI, CLI or API): journeys, \
-screens or commands, states (empty, loading, error), interactions, content and accessibility."""
+screens or commands, states (empty, loading, error), interactions, content and accessibility. \
+For a graphical interface, also produce static HTML mockups of every screen and state under \
+docs/factory/ux/mockups/ (skill ux-mockups)."""
 done_when = """Every user-facing FR has a journey and the screens or commands it needs, with all their states; \
-the spec is precise enough to implement and test without guessing."""
+the spec is precise enough to implement and test without guessing. For a GUI, every screen of the \
+inventory has a self-contained mockup showing all its states with real content, consistent with the spec."""
 
 [phases.architecture]
 artifact = "docs/factory/architecture.md"
@@ -66,12 +69,23 @@ fit the existing repository and constraints; risks and trade-offs are stated."""
 # est le worktree de la tâche. Vérifiez les options selon votre version de CLI.
 [providers.claude]
 command = ["claude", "-p", "--permission-mode", "auto"]
+skills_flag = "--plugin-dir"   # option qui charge UN dossier de skill pour la session (répétée par skill)
 
 [providers.codex]
 command = ["codex", "exec", "--sandbox", "workspace-write", "-"]
 
 # kind     : "doer" (produit) ou "reviewer" (juge)
 # works_on : types de tâches traités (les phases déclarées, "plan", "code")
+# skills   : dossiers de skills (chacun avec un SKILL.md), relatifs à ce fichier. Optionnel.
+#            Contrairement au contrat (injecté à chaque appel), un skill n'est lu par l'agent que
+#            lorsqu'il en a besoin : y mettre le savoir-faire long (design system, framework, recettes).
+#            `factory init` les copie dans .factory/ (sans .git ni node_modules) : le run est figé.
+#            Exige un `skills_flag` sur le provider du rôle. Ex. : skills = ["skills/ui-design"]
+#
+# Installation des skills qui ont des dépendances, exécutée par `factory init` dans la copie figée
+# du skill (jamais par les agents, qui n'écrivent que dans leur worktree). Un échec arrête l'init.
+# [skills_setup]
+# "skills/mon-skill" = "npm ci"
 [roles.analyst]
 kind = "doer"
 works_on = ["analysis"]
@@ -91,7 +105,8 @@ kind = "doer"
 works_on = ["ux"]
 provider = "claude"
 contract = "contracts/ux-designer.md"
-timeout_minutes = 45
+skills = ["skills/ux-mockups", "skills/frontend-design"]
+timeout_minutes = 60
 
 [roles.architect]
 kind = "doer"
@@ -112,6 +127,7 @@ kind = "doer"
 works_on = ["code"]
 provider = "claude"
 contract = "contracts/coder.md"
+skills = ["skills/frontend-design"]   # n'est lu que pour les tâches qui construisent une interface
 timeout_minutes = 90
 
 [roles.reviewer]

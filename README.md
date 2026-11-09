@@ -64,17 +64,37 @@ comme **entrées approuvées** (champ `inputs`) : les agents doivent les suivre,
   (`[phases.<nom>]`, `[roles.<nom>]`).
 - Les documents sont mergés avec le code : ils restent dans le dépôt comme trace des décisions.
 
-### Fin de run
+### Skills par rôle
 
-Le résultat est mergé dans la branche `factory/integration`, déjà ouverte dans le worktree
-`.factory/worktrees/_integration` : git refuse donc de la `checkout` ailleurs, ce n'est pas
-nécessaire. Depuis votre branche :
+Le contrat d'un rôle est injecté à chaque appel : il porte les règles, et doit rester court.
+Le savoir-faire long (design system, framework, recettes de test, gabarits) va dans des
+**skills**, que l'agent ne lit que lorsqu'il en a besoin :
 
-```bash
-git diff HEAD...factory/integration     # relire
-git merge factory/integration           # intégrer
-factory clean --integration             # ranger
+```toml
+[providers.claude]
+command = ["claude", "-p", "--permission-mode", "auto"]
+skills_flag = "--plugin-dir"          # charge un dossier de skill pour la session
+
+[roles.ux-designer]
+contract = "contracts/ux-designer.md"
+skills = ["skills/ui-design"]         # dossiers contenant un SKILL.md, relatifs à la config
 ```
+
+`factory init` copie les skills dans `.factory/` (sans `.git` ni `node_modules`) : un run garde
+les mêmes skills même si leurs sources changent. Un skill qui a des dépendances est installé
+par `init` dans sa copie figée (`[skills_setup]`), jamais par les agents ; un échec arrête l'init.
+
+Fournis par défaut : **`ux-mockups`** pour `ux-designer`. Pour une interface graphique, la phase UX
+produit en plus de la spec des maquettes HTML/CSS statiques de chaque écran et de chaque état
+(`docs/factory/ux/mockups/`), avec le contenu réel. Elles sont relues, mergées, et servent de
+référence visuelle au plan, aux coders et au reviewer.
+
+Les agents disposent d'un dossier de brouillon `.factory-scratch/` (captures, films, essais), exclu de git.
+
+Fourni aussi : **`frontend-design`** ([anthropics/skills](https://github.com/anthropics/skills),
+Apache 2.0, copié tel quel ; provenance dans `SOURCE.md`) pour `ux-designer` et `coder` : direction
+visuelle d'une interface (palette, typographie, mise en page) qui évite le rendu « généré par défaut ».
+Le designer en fixe les tokens dans la spec ; les coders les appliquent.
 
 `factory clean` supprime les worktrees et les branches `factory/task/*`, archive l'état, les logs
 et les erreurs dans `.factory-runs/<date>/` (ignoré par git), et libère le projet pour un nouvel
