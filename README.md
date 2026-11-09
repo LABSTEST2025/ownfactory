@@ -61,6 +61,25 @@ Le superviseur commite avec `--no-verify` : les hooks git du projet ne se décle
 d'eux-mêmes, il les appelle explicitement. L'agent reçoit la commande et la lance avant de finir ;
 le superviseur la relance ensuite et ne se fie qu'à son code de retour.
 
+### De l'architecture aux capteurs
+
+Avec la phase `architecture`, les capteurs du projet découlent de la conception :
+
+1. L'architecte reçoit les commandes de checks de la factory et écrit deux sections obligatoires,
+   repérées par des marqueurs vérifiés par le superviseur (`required_markers`) :
+   - `<!-- factory:verification -->` : ce que lance chaque commande (lint, typage, tests et
+     couverture, semgrep, jscpd, e2e…), avec seuils et fichiers de config ;
+   - `<!-- factory:import-rules -->` : les frontières entre composants en règles vérifiables
+     (dependency-cruiser, import-linter), chacune avec sa raison et le chemin autorisé, qui devient
+     le message d'erreur reçu par l'agent fautif.
+2. Le planner en fait la **première tâche** : elle installe les capteurs avec `allow_protected` sur
+   leurs fichiers de config, et toutes les autres en dépendent.
+3. Ensuite, ces fichiers sont protégés : les tâches suivantes doivent passer les capteurs, pas les modifier.
+
+Projet existant à faible couverture ou forte duplication : mesurer sur les lignes modifiées
+(`diff-cover`, jscpd sur le diff) et interdire toute baisse globale, plutôt qu'un seuil global
+qui échoue d'emblée.
+
 ### Anti-contournement
 
 Face à un capteur rouge, un agent pressé peut affaiblir le capteur au lieu de corriger le code.

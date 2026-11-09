@@ -60,6 +60,7 @@ plan_to_code = "manual"
 # Chaque phase est UNE tâche : un rôle doer écrit un document, le reviewer le juge, le superviseur
 # le merge dans l'intégration ; les phases suivantes, le plan et le code le reçoivent comme entrée.
 # Règle mécanique : une phase ne modifie que des fichiers sous docs_dir, et son document doit exister.
+# required_markers : sections obligatoires, repérées par `<!-- factory:<nom> -->` (indépendant de la langue).
 # gate : "manual" -> `factory proceed <phase>` (ou `factory revise <phase> --note "…"`) ;
 #        "auto"   -> l'étape suivante démarre dès le merge.
 # Un run peut n'en garder qu'une partie : `factory init --phases prd,architecture` (ou `--phases none`).
@@ -97,9 +98,13 @@ inventory has a self-contained mockup showing all its states with real content, 
 artifact = "docs/factory/architecture.md"
 gate = "manual"             # l'humain valide le COMMENT
 desc = """Define the technical architecture: components and responsibilities, data model, interfaces between \
-components, technology choices with rationale, source tree, testing strategy and conventions."""
+components, technology choices with rationale, source tree, testing strategy and conventions. Specify the \
+sensors behind the factory's check commands and the import rules between components."""
 done_when = """Every FR and NFR maps to a component; interfaces are explicit enough for parallel work; choices \
-fit the existing repository and constraints; risks and trade-offs are stated."""
+fit the existing repository and constraints; risks and trade-offs are stated. The verification section says \
+exactly what each factory check command runs, with thresholds; every dependency boundary between components \
+is an import rule with its reason and the allowed path."""
+required_markers = ["verification", "import-rules"]   # sections vérifiées par le superviseur
 
 # Commandes des CLI d'agents. Le prompt est envoyé sur stdin, le répertoire courant
 # est le worktree de la tâche. Vérifiez les options selon votre version de CLI.

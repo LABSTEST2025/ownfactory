@@ -123,6 +123,10 @@ def pipeline(state: dict) -> list[str]:
     return [ph["name"] for ph in state.get("phases", [])] + [PLAN, CODE]
 
 
+def marker(name: str) -> str:
+    return f"<!-- factory:{name} -->"
+
+
 def is_phase(task: dict) -> bool:
     return bool(task.get("artifact"))
 

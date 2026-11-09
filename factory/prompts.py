@@ -6,7 +6,7 @@ import json
 
 from factory.config import Config, Role
 from factory.layout import SCRATCH_DIRNAME
-from factory.tasks import effective_checks, integration_checks, is_phase
+from factory.tasks import effective_checks, integration_checks, is_phase, marker
 
 DOER_CODE_SCHEMA = """{
   "status": "done" | "blocked",
@@ -84,6 +84,15 @@ def _guards(cfg: Config, task: dict) -> str:
     return out
 
 
+def _check_commands(cfg: Config) -> str:
+    """The factory's check entry points: what upstream design and the plan must make real in the project."""
+    rows = [("checks", cfg.checks, "every code task, before review"),
+            ("integration_checks", cfg.integration_checks, "after each merge, on the integration branch"),
+            ("final_checks", cfg.final_checks, "once everything is merged")]
+    return ("## Factory check commands (fixed for this run; the project must make them work)\n"
+            + "\n".join(f"- `{k}` = `{v or '(none)'}` — {when}" for k, v, when in rows))
+
+
 def _header(cfg: Config, role: Role, task: dict, steps: list[str]) -> str:
     deps = ", ".join(task["depends"]) or "none"
     return "\n\n".join(p for p in [
@@ -94,6 +103,7 @@ def _header(cfg: Config, role: Role, task: dict, steps: list[str]) -> str:
         f"- Goal spec: `{task['spec']}` (path relative to the current directory — read it)\n"
         f"- Dependencies already merged into this branch: {deps}\n" + _pipeline(task, steps),
         _inputs(task),
+        _check_commands(cfg) if task["kind"] == "plan" or is_phase(task) else "",
         f"## Description\n{task['desc']}",
         f"## Done when\n{task['done_when']}",
     ] if p)
@@ -116,6 +126,11 @@ def doer_prompt(cfg: Config, role: Role, task: dict, result_path: str, steps: li
     if is_phase(task):
         checks = (f"\n- Write your document at `{task['artifact']}`. Only files under `{cfg.docs_dir}/` may change: "
                   "any other change, or a missing or empty document, sends the task back to you.")
+        phase = cfg.phases.get(task["kind"])
+        if phase and phase.required_markers:
+            checks += ("\n- Required sections: put each of these markers, verbatim, on its own line right before the "
+                       "section it introduces (the supervisor checks them): "
+                       + ", ".join(f"`{marker(m)}`" for m in phase.required_markers) + ".")
     finish = (
         "# HOW TO FINISH\n"
         "- The current directory is your git worktree. Work only here.\n"

@@ -7,7 +7,8 @@
             FAKE_ARTEFACT=1 leaves an untracked artefact (like __pycache__).
 FAKE_TASK_CHECKS=<cmd> makes the planner give task `a` its own checks.
 - phase roles (FACTORY_ARTIFACT set): write the artifact; FAKE_NO_ARTIFACT=1 skips it,
-  FAKE_OUTSIDE_DOCS=1 also writes a file outside the docs directory.
+  FAKE_OUTSIDE_DOCS=1 also writes a file outside the docs directory; required markers found in the
+  prompt are written too, unless FAKE_NO_MARKERS=1.
 - coder on a `final-N` task also writes FIXED (what the tests' final checks look for).
 FAKE_TOUCH=<path> makes the coder write that file; FAKE_ALLOW=<path> makes the planner allow task `a`
 to change it; FAKE_SUPPRESS=1 makes the coder add a `# noqa`.
@@ -15,6 +16,7 @@ FAKE_PROMPT_DIR=<dir> saves each prompt as <dir>/<task-id>.<role>.txt.
 """
 
 import json
+import re
 import os
 import sys
 from pathlib import Path
@@ -32,7 +34,9 @@ result = Path(os.environ["FACTORY_RESULT_FILE"])
 if artifact and role != "reviewer":
     if not os.environ.get("FAKE_NO_ARTIFACT"):
         Path(artifact).parent.mkdir(parents=True, exist_ok=True)
-        Path(artifact).write_text(f"# {task_id} attempt {attempt}\n")
+        markers = "" if os.environ.get("FAKE_NO_MARKERS") else "".join(
+            m + "\n" for m in dict.fromkeys(re.findall(r"<!-- factory:[a-z0-9-]+ -->", prompt)))
+        Path(artifact).write_text(f"# {task_id} attempt {attempt}\n{markers}")
     if os.environ.get("FAKE_OUTSIDE_DOCS"):
         Path("stray.py").write_text("x = 1\n")
     data = {"status": "done", "summary": f"wrote {artifact}"}

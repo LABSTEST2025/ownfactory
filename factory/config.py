@@ -40,6 +40,7 @@ class Phase:
     gate: str           # "manual": a human runs `factory proceed <phase>`; "auto": next step starts on merge
     desc: str
     done_when: str
+    required_markers: tuple[str, ...] = ()   # `<!-- factory:<name> -->` the document must contain
 
 
 @dataclass(frozen=True)
@@ -150,7 +151,10 @@ def load(path: Path) -> Config:
         texts = {k: ph.get(k) for k in ("desc", "done_when")}
         for k, v in texts.items():
             _require(isinstance(v, str) and bool(v.strip()), f"phases.{name}.{k} doit être un texte non vide")
-        phases[name] = Phase(name, artifact, gate, texts["desc"].strip(), texts["done_when"].strip())
+        markers = ph.get("required_markers", [])
+        _require(isinstance(markers, list) and all(isinstance(m, str) and PHASE_NAME.match(m) for m in markers),
+                 f"phases.{name}.required_markers doit être une liste de noms ({PHASE_NAME.pattern})")
+        phases[name] = Phase(name, artifact, gate, texts["desc"].strip(), texts["done_when"].strip(), tuple(markers))
     task_kinds = (*phases, *BUILTIN_KINDS)
 
     roles: dict[str, Role] = {}

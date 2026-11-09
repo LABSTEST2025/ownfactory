@@ -301,8 +301,14 @@ class Supervisor:
     def _phase_problem(self, task: dict, wt: Path) -> str | None:
         """Mechanical floor of a phase: its document exists, and nothing outside docs_dir changed."""
         doc = wt / task["artifact"]
-        if not doc.is_file() or not doc.read_text(encoding="utf-8", errors="replace").strip():
+        text = doc.read_text(encoding="utf-8", errors="replace") if doc.is_file() else ""
+        if not text.strip():
             return f"document attendu absent ou vide : {task['artifact']}"
+        phase = self.cfg.phases.get(task["kind"])
+        missing = [tasks.marker(m) for m in (phase.required_markers if phase else ()) if tasks.marker(m) not in text]
+        if missing:
+            return (f"{task['artifact']} : sections obligatoires absentes ; place chaque marqueur juste avant sa "
+                    f"section : {', '.join(missing)}")
         docs = Path(self.cfg.docs_dir)
         outside = [f for f in gitops.changed_files(wt, self.cfg.integration_branch)
                    if not Path(f).is_relative_to(docs)]

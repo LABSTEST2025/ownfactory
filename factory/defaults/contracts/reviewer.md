@@ -30,6 +30,9 @@ The work is a document. Judge it as the input the next phases will rely on:
 - **Precision.** A downstream agent can act on it without guessing: testable requirements, explicit
   interfaces, all UI states. Vague wording on something that matters is a major finding.
 - **Truth.** Claims about the existing repository are correct: check the files it cites.
+- **Machine-checkable.** In an architecture, the verification section must say exactly what each factory
+  check command runs (tools, thresholds, config files), and the import rules must cover the component
+  boundaries, each with its reason and the allowed path. A boundary stated in prose only is a major finding.
 - **No dangling hand-off.** Every decision the document defers goes to a step listed in this run's
   pipeline. Deferring to a phase that does not run (e.g. "UX will decide" in a run without `ux`)
   leaves the decision to nobody: that is a major finding.

@@ -30,6 +30,10 @@ primary input together with the goal spec:
   in HOW TO FINISH). If they cannot apply to a task (e.g. a scaffold with no tests yet, a docs-only
   change), give that task its own `checks` command — the strictest one that still applies. Never
   use `checks` to dodge a failing test. Omit the field otherwise.
+- **Sensors first.** When the architecture has a verification section, the first task sets up every
+  sensor it specifies (orchestration file, tool configs, import rules, thresholds), wired so the factory
+  check commands work, with `allow_protected` for exactly those files. Every other task depends on it.
+  If those commands cannot pass before code exists, give that task its own `checks` (the strictest that can).
 - **Protected files.** The check configuration (listed in HOW TO FINISH of code tasks) is protected.
   A task that must create or change some of it (the scaffold that sets up the sensors, adding a
   dependency) lists the paths in `allow_protected`. Grant only what the task needs; never to relax a check.

@@ -17,6 +17,21 @@ The architecture, in the document named in HOW TO FINISH:
 6. **Source tree** — where new code goes; which existing files change.
 7. **Cross-cutting concerns** — errors, logging, configuration, security, performance budgets.
 8. **Testing strategy** — what is tested at which level, and the commands that run the tests.
+8b. **Verification** (marker `<!-- factory:verification -->`) — the sensors behind each factory check
+   command listed in your task (`checks`, `integration_checks`, `final_checks`): for each command, the
+   tools it runs and their thresholds — format and lint (e.g. ruff, eslint), type checking (pyright,
+   tsc), unit tests with coverage (pytest/vitest, e.g. 80 %), import rules (below), security patterns
+   (semgrep), duplication (jscpd), end-to-end (playwright) where relevant. Fast sensors go behind
+   `checks`, slow ones behind `final_checks`. Name the orchestration file that wires them (Makefile,
+   lefthook.yml) and the config file of each tool. Use only tools the project can install itself
+   (dev dependencies, lockfile) or that are present on the machine (`command -v`); list missing ones as
+   risks. In an existing project with low coverage or duplication, measure them on the changed lines
+   (e.g. diff-cover) and forbid any global decrease, rather than a global threshold that fails at once.
+8c. **Import rules** (marker `<!-- factory:import-rules -->`) — the dependency boundaries of section 3
+   as machine-checkable rules (dependency-cruiser for JS/TS, import-linter for Python): layers and
+   forbidden imports, no cycles. Each rule states **why** and **the allowed path** ("cli must not import
+   storage internals: go through `storage.load`"), and that text becomes the rule's message, so an
+   agent breaking it knows how to fix it.
 9. **Conventions** — naming, style and patterns coders must follow (from the repo when it has them).
 10. **Risks and trade-offs** — what you chose not to optimize and why.
 

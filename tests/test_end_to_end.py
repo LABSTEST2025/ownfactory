@@ -479,6 +479,22 @@ class EndToEndTest(unittest.TestCase):
         self.assertIn("stray.py", a["feedback"][-1]["reason"])
         self.assertEqual(len(self.errors(kind="invalid_result", task="analysis")), 2)
 
+    def test_architecture_must_contain_its_required_sections(self):
+        prompts = self.tmp / "prompts"
+        prompts.mkdir()
+        project.init(self.repo, "goal.md", self.cfg_path, phases=["architecture"])
+        with mock.patch.dict(os.environ, {"FAKE_NO_MARKERS": "1", "FAKE_PROMPT_DIR": str(prompts)}):
+            self.sup("architect").run_once()
+        a = tasks.get(self.state(), "architecture")
+        self.assertEqual(a["status"], tasks.TODO)
+        self.assertIn("<!-- factory:verification -->", a["feedback"][-1]["reason"])
+        self.assertIn("<!-- factory:import-rules -->", a["feedback"][-1]["reason"])
+        text = (prompts / "architecture.architect.txt").read_text()
+        self.assertIn("## Factory check commands", text)                       # the architect knows the entry points
+        self.assertIn("`checks` = `ls *.txt && mkdir -p build && touch build/out`", text)
+        self.sup("architect").run_once()                                       # fake writes the markers this time
+        self.assertEqual(self.status("architecture"), tasks.TO_REVIEW)
+
     def test_default_run_uses_every_declared_phase_and_rejects_unknown(self):
         project.init(self.repo, "goal.md", self.cfg_path)
         self.assertEqual([p["name"] for p in self.state()["phases"]], ["analysis", "prd", "ux", "architecture"])

@@ -29,6 +29,8 @@ class PhaseConfigTest(unittest.TestCase):
         self.assertEqual(cfg.gate("plan"), cfg.plan_to_code)
         self.assertEqual([p.name for p in cfg.select_phases(["architecture", "prd"])], ["prd", "architecture"])
         self.assertEqual(cfg.select_phases([]), [])
+        self.assertEqual(cfg.phases["architecture"].required_markers, ("verification", "import-rules"))
+        self.assertEqual(cfg.phases["prd"].required_markers, ())
 
     def test_invalid_phases(self):
         cases = [
@@ -37,6 +39,8 @@ class PhaseConfigTest(unittest.TestCase):
             ('gate = "manual"             # l\'humain valide le QUOI', 'gate = "sometimes"'),
             ('[phases.ux]', '[phases.plan]'),                                         # reserved name
             ('works_on = ["prd"]', 'works_on = ["code"]'),                            # prd has no doer
+            ('required_markers = ["verification", "import-rules"]', 'required_markers = ["Bad Name"]'),
+            ('required_markers = ["verification", "import-rules"]', 'required_markers = "verification"'),
         ]
         for old, new in cases:
             with self.subTest(new=new), self.assertRaises(config.ConfigError):
