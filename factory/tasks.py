@@ -525,6 +525,61 @@ def recheck(state: dict, actor: str) -> None:
                             "note": "checks finaux relancés"})
 
 
+def minor_findings(state: dict) -> list[dict]:
+    """Non-blocking findings of the approvals that led to each merge, numbered from 1 in task order
+    (new tasks append, so numbers stay stable). `followup`: the follow-up task created for it, if any."""
+    handled = {n: f["id"] for f in state.get("followups") or [] for n in f["findings"]}
+    out = []
+    for t in state["tasks"]:
+        if t["status"] != MERGED:
+            continue
+        for r in t.get("reviews") or []:
+            if r.get("attempt") != t["attempt"]:
+                continue        # approvals of an earlier attempt (merge undone by the integration checks)
+            for f in r.get("findings") or []:
+                if f.get("severity", "major") != "minor":
+                    continue
+                n = len(out) + 1
+                out.append({"n": n, "task": t["id"], "role": r["role"], "file": f.get("file") or "",
+                            "issue": f["issue"].strip(), "fix": (f.get("fix") or "").strip(),
+                            "followup": handled.get(n)})
+    return out
+
+
+def create_followup(state: dict, numbers: list[int], note: str, actor: str) -> str:
+    """Human: turn minor findings into one code task. Reopens a finished goal (final checks run again)."""
+    findings = {f["n"]: f for f in minor_findings(state)}
+    unknown = [n for n in numbers if n not in findings]
+    if not numbers or unknown:
+        raise TransitionError(f"remarque(s) inconnue(s) : {unknown or 'aucune choisie'} (voir `factory findings`)")
+    done = [n for n in numbers if findings[n]["followup"]]
+    if done:
+        raise TransitionError(", ".join(f"#{n} déjà confiée à {findings[n]['followup']}" for n in done))
+    followups = state.setdefault("followups", [])
+    tid = f"followup-{len(followups) + 1}"
+    chosen = [findings[n] for n in sorted(set(numbers))]
+    items = "\n".join(f"- #{f['n']} ({f['task']}, {f['role']}) {f['file']} {f['issue']}"
+                      + (f" -> expected: {f['fix']}" if f["fix"] else "") for f in chosen)
+    task = new_task(
+        tid, CODE,
+        desc="Address these non-blocking findings that reviewers raised on merged tasks:\n" + items
+             + (f"\n\nNote from the human: {note}" if note else ""),
+        done_when="Each listed finding is fixed with a regression test where it applies, or argued against "
+                  "with evidence in the summary; nothing else changes.",
+        spec=state["goal"]["spec"], inputs=[t["artifact"] for t in state["tasks"] if is_phase(t)],
+        # the reviewers who raised them check the fix
+        extra_reviews=sorted({f["role"] for f in chosen}),
+    )
+    state["tasks"].append(task)
+    followups.append({"id": tid, "findings": [f["n"] for f in chosen]})
+    final = state.get("final") or {}
+    if final.get("required"):
+        final["status"], final["fixes"] = PENDING, 0
+    state["events"].append({"at": now_iso(), "task": tid, "from": None, "to": TODO, "by": actor,
+                            "note": "suivi de remarques mineures : " + ", ".join(f"#{f['n']}" for f in chosen)})
+    return tid
+
+
 def pending_gates(state: dict) -> list[dict]:
     return [t for t in state["tasks"] if is_gate(t) and t["status"] == MERGED and not t["expanded"]]
 

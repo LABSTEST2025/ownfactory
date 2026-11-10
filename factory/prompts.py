@@ -35,7 +35,8 @@ REVIEW_SCHEMA = """{
      "fix": "what you expect"}
   ]
 }
-A reject needs at least one non-minor finding. Minor findings never block."""
+A reject needs at least one non-minor finding. Minor findings never block: they are kept and shown
+to the human at the end of the run, who may turn them into a follow-up task, so list them even when approving."""
 
 
 def _feedback(task: dict) -> str:

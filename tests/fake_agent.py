@@ -15,6 +15,7 @@ to change it; FAKE_SUPPRESS=1 makes the coder add a `# noqa`.
 FAKE_RATE_LIMIT=<role> makes that role stop like a CLI that hit its provider limit (no result file).
 FAKE_PLAN_REVIEWS=<role,…> makes the planner add those reviewers to task `a`.
 FAKE_REJECT_ROLE=<role> : only that reviewer role rejects, and only the first attempt.
+FAKE_MINOR=1 : approving reviewers add one minor finding (except on followup-N tasks).
 FAKE_PROMPT_DIR=<dir> saves (with the argv and the environment variable names) each prompt as <dir>/<task-id>.<role>.txt.
 """
 
@@ -83,5 +84,8 @@ else:
                 "findings": [{"severity": "major", "file": f"{task_id}.txt", "issue": "content incomplete", "fix": "redo"}]}
     else:
         data = {"verdict": "approve", "summary": "meets done_when", "findings": []}
+        if os.environ.get("FAKE_MINOR") and not task_id.startswith("followup-"):
+            data["findings"] = [{"severity": "minor", "file": f"{task_id}.txt:1", "issue": f"{role} nit on {task_id}",
+                                 "fix": "tidy"}]
 
 result.write_text(json.dumps(data))

@@ -465,6 +465,50 @@ class EndToEndTest(unittest.TestCase):
             project.init(self.repo, "goal.md", self.cfg_path, phases=[])
         self.assertFalse(Layout(self.repo).dir.exists())
 
+    def test_minor_findings_are_listed_and_can_become_a_followup_task(self):
+        self.cfg_path.write_text(self.cfg_path.read_text().replace(
+            '\nfinal_checks = ""', '\nfinal_checks = "ls *.txt"', 1))
+        self.add_security_reviewer()
+        prompts = self.tmp / "prompts"
+        prompts.mkdir()
+        with mock.patch.dict(os.environ, {"FAKE_MINOR": "1", "FAKE_PROMPT_DIR": str(prompts)}):
+            self.start_code()
+            coder, reviewer, security = self.sup("coder"), self.sup("reviewer"), self.sup("security")
+            for _ in range(12):
+                if not any(sup.run_once() for sup in (coder, reviewer, security)):
+                    break
+            self.assertTrue(tasks.goal_complete(self.state()))
+            found = tasks.minor_findings(self.state())
+            # P1-a was rejected once: only the approvals of its merged attempt count; P1 (plan) has one too
+            self.assertEqual([(f["task"], f["role"]) for f in found],
+                             [("P1", "reviewer"), ("P1-a", "reviewer"), ("P1-a", "security"),
+                              ("P1-b", "reviewer"), ("P1-b", "security")])
+            self.assertEqual([f["n"] for f in found], [1, 2, 3, 4, 5])
+            self.assertIn("5 remarque(s) mineure(s)", project.status_text(self.repo))
+            self.assertIn("security nit on P1-b", project.findings_text(self.repo))
+
+            self.assertEqual(project.followup(self.repo, [3, 5], "keep it small"), "followup-1")
+            with self.assertRaisesRegex(tasks.TransitionError, "#3 déjà confiée à followup-1"):
+                project.followup(self.repo, [3])
+            with self.assertRaisesRegex(tasks.TransitionError, "inconnue"):
+                project.followup(self.repo, [99])
+            s = self.state()
+            self.assertFalse(tasks.goal_complete(s))                            # reopened, final checks pending again
+            self.assertEqual(s["final"]["status"], tasks.PENDING)
+            t = tasks.get(s, "followup-1")
+            self.assertIn("security nit on P1-a", t["desc"])
+            self.assertIn("keep it small", t["desc"])
+            self.assertEqual(tasks.review_chain(t, config.load(Layout(self.repo).config).reviews),
+                             ["reviewer", "security"])
+            open_lines = [l for l in project.findings_text(self.repo, open_only=True).splitlines() if l.startswith("#")]
+            self.assertEqual([l.split()[0] for l in open_lines], ["#1", "#2", "#4"])
+            for _ in range(8):
+                if not any(sup.run_once() for sup in (coder, reviewer, security)):
+                    break
+        self.assertEqual(self.status("followup-1"), tasks.MERGED)
+        self.assertTrue(tasks.goal_complete(self.state()))
+        self.assertIn("so list them even when approving", (prompts / "P1-a.reviewer.txt").read_text())
+
     def add_security_reviewer(self, chain='["reviewer", "security"]'):
         text = self.cfg_path.read_text().replace('[reviews]\ncode = ["reviewer"]', f'[reviews]\ncode = {chain}')
         text += ('\n[roles.security]\nkind = "reviewer"\nworks_on = ["code"]\nprovider = "fake"\n'

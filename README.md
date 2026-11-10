@@ -90,12 +90,30 @@ inputs = { code = ["ocr review --from {base} --to HEAD --format json --audience 
 inputs_env_allow = ["OPENROUTER_API_KEY"]   # seuls secrets transmis à ces commandes
 ```
 
+Côté `ocr`, ne mettez pas de `api_key` dans `~/.opencodereview/config.json` : il lit
+`OPENROUTER_API_KEY` dans l'environnement (fourni par le `.env` du projet), et n'interprète pas
+`"$OPENROUTER_API_KEY"` écrit dans sa config (envoyé tel quel → 401). Vérifiez avec `ocr llm test`.
+
 L'outil tourne à chaque revue, quoi que l'agent décide ; le reviewer confirme ou écarte chacune de
 ses remarques. Un échec de l'outil n'arrête pas la revue (erreur `review_input_failed`).
 
 Une tâche n'est mergée qu'une fois approuvée par tous. Un rejet la renvoie à son auteur, et sa
 tentative suivante repasse **toutes** les revues (le code a changé). Chaque relecteur voit les
 approbations précédentes de la même tentative, comme contexte.
+
+### Remarques mineures
+
+Un relecteur qui approuve peut lister des remarques `minor` : elles ne bloquent pas le merge, mais
+elles sont gardées. Seules comptent celles des approbations de la tentative mergée.
+
+```bash
+factory findings              # numérotées, toutes tâches mergées (-v : texte complet ; --open : sans suivi)
+factory followup 3 5 --note "garder le correctif minimal"
+```
+
+`followup` crée une tâche de code `followup-N` avec les remarques choisies. Les relecteurs qui les ont
+soulevées la revoient, et les checks finaux repassent : l'objectif est rouvert. `factory status`
+signale les remarques qui n'ont pas encore de tâche de suivi.
 
 ### Secrets
 

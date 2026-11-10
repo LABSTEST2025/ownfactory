@@ -96,6 +96,31 @@ def recheck(root: Path) -> None:
         tasks.recheck(s, "human")
 
 
+def followup(root: Path, numbers: list[int], note: str = "") -> str:
+    """Human: turn minor findings (numbers from `factory findings`) into one follow-up code task."""
+    require_human()
+    with Blackboard(Layout(root).state).modify() as s:
+        return tasks.create_followup(s, numbers, note, "human")
+
+
+def findings_text(root: Path, verbose: bool = False, open_only: bool = False) -> str:
+    found = tasks.minor_findings(Blackboard(Layout(root).state).read())
+    if open_only:
+        found = [f for f in found if not f["followup"]]
+    if not found:
+        return "Aucune remarque mineure."
+    lines = []
+    for f in found:
+        head = f"#{f['n']:<3} {f['task']:<16} {f['role']:<17} {f['file']}"
+        status = f"  → {f['followup']}" if f["followup"] else ""
+        if verbose:
+            lines += [head + status, f"     {f['issue']}"] + ([f"     correction : {f['fix']}"] if f["fix"] else [])
+        else:
+            lines.append(f"{head}  {f['issue'].splitlines()[0][:100]}{status}")
+    lines.append("\nEn faire une tâche : `factory followup N [N…] [--note \"…\"]`")
+    return "\n".join(lines)
+
+
 def unblock(root: Path, task_id: str, note: str) -> None:
     require_human()
     bb = Blackboard(Layout(root).state)
@@ -196,6 +221,10 @@ def status_text(root: Path) -> str:
             out = "\n".join((final.get("output") or "").splitlines()[-15:])
             lines.append(f"\n✗ Checks finaux en échec après {final['fixes']} tâche(s) de correction :\n{out}\n"
                          "  corrigez dans .factory/worktrees/_integration (ou la config), puis `factory recheck`")
+    pending = [f for f in tasks.minor_findings(s) if not f["followup"]]
+    if pending:
+        lines.append(f"\n• {len(pending)} remarque(s) mineure(s) non bloquante(s) des revues : `factory findings`"
+                     " (puis `factory followup N…` pour en faire une tâche)")
     n = len(errors.load_all(Layout(root).errors))
     if n:
         lines.append(f"\n⚠ {n} erreur(s) enregistrée(s) dans .factory/errors/ : `factory errors`")

@@ -1,4 +1,4 @@
-"""Command line: `factory init|status|errors|agent|up|proceed|revise|recheck|unblock|clean|validate`."""
+"""Command line: `factory init|status|errors|findings|followup|agent|up|proceed|revise|recheck|unblock|clean|validate`."""
 
 from __future__ import annotations
 
@@ -99,6 +99,21 @@ def cmd_errors(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_findings(a: argparse.Namespace) -> int:
+    root = _root(a.root)
+    if a.json:
+        print(json.dumps(tasks.minor_findings(Blackboard(Layout(root).state).read()), indent=2, ensure_ascii=False))
+    else:
+        print(project.findings_text(root, verbose=a.verbose, open_only=a.open))
+    return 0
+
+
+def cmd_followup(a: argparse.Namespace) -> int:
+    tid = project.followup(_root(a.root), a.numbers, a.note or "")
+    print(f"{tid} créée (TODO) : relancez les superviseurs ; les checks finaux repasseront.")
+    return 0
+
+
 def cmd_proceed(a: argparse.Namespace) -> int:
     created = project.proceed(_root(a.root), a.task_id)
     print(f"{len(created)} tâche(s) créée(s) : {', '.join(created)}")
@@ -163,6 +178,17 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("-v", "--verbose", action="store_true", help="où corriger, log de l'agent, fichier")
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_errors)
+
+    s = sub.add_parser("findings", help="remarques mineures non bloquantes des revues des tâches mergées")
+    s.add_argument("-v", "--verbose", action="store_true", help="texte complet et correction attendue")
+    s.add_argument("--open", action="store_true", help="seulement celles qui n'ont pas de tâche de suivi")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_findings)
+
+    s = sub.add_parser("followup", help="faire des remarques mineures (numéros de `factory findings`) une tâche de code")
+    s.add_argument("numbers", type=int, nargs="+")
+    s.add_argument("--note", help="précision pour l'agent")
+    s.set_defaults(fn=cmd_followup)
 
     s = sub.add_parser("agent", help="lancer un superviseur pour un rôle")
     s.add_argument("role")
