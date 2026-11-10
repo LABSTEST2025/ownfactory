@@ -109,11 +109,13 @@ elles sont gardées. Seules comptent celles des approbations de la tentative mer
 ```bash
 factory findings              # numérotées, toutes tâches mergées (-v : texte complet ; --open : sans suivi)
 factory followup 3 5 --note "garder le correctif minimal"
+factory findings --dismiss 1 4 --note "doublon de #3"   # écarter sans tâche, raison obligatoire
 ```
 
 `followup` crée une tâche de code `followup-N` avec les remarques choisies. Les relecteurs qui les ont
-soulevées la revoient, et les checks finaux repassent : l'objectif est rouvert. `factory status`
-signale les remarques qui n'ont pas encore de tâche de suivi.
+soulevées la revoient, et les checks finaux repassent : l'objectif est rouvert. `--dismiss` clôt
+une remarque sans tâche (doublon, déjà corrigée, risque accepté), avec sa raison. `factory status`
+signale les remarques encore ouvertes : ni confiées à un suivi, ni écartées.
 
 ### Secrets
 

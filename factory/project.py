@@ -103,21 +103,30 @@ def followup(root: Path, numbers: list[int], note: str = "") -> str:
         return tasks.create_followup(s, numbers, note, "human")
 
 
+def dismiss(root: Path, numbers: list[int], note: str) -> None:
+    """Human: close minor findings without a follow-up task, with the reason."""
+    require_human()
+    with Blackboard(Layout(root).state).modify() as s:
+        tasks.dismiss_findings(s, numbers, note or "", "human")
+
+
 def findings_text(root: Path, verbose: bool = False, open_only: bool = False) -> str:
     found = tasks.minor_findings(Blackboard(Layout(root).state).read())
     if open_only:
-        found = [f for f in found if not f["followup"]]
+        found = [f for f in found if tasks.is_open(f)]
     if not found:
         return "Aucune remarque mineure."
     lines = []
     for f in found:
         head = f"#{f['n']:<3} {f['task']:<16} {f['role']:<17} {f['file']}"
-        status = f"  → {f['followup']}" if f["followup"] else ""
+        status = (f"  → {f['followup']}" if f["followup"]
+                  else f"  ✗ écartée : {f['dismissed']}" if f["dismissed"] is not None else "")
         if verbose:
             lines += [head + status, f"     {f['issue']}"] + ([f"     correction : {f['fix']}"] if f["fix"] else [])
         else:
-            lines.append(f"{head}  {f['issue'].splitlines()[0][:100]}{status}")
-    lines.append("\nEn faire une tâche : `factory followup N [N…] [--note \"…\"]`")
+            lines.append(f"{head}{status}  {f['issue'].splitlines()[0][:100]}")   # status first: visible when cut
+    lines.append("\nEn faire une tâche : `factory followup N [N…] [--note \"…\"]`"
+                 "\nLes écarter     : `factory findings --dismiss N [N…] --note \"raison\"`")
     return "\n".join(lines)
 
 
@@ -221,10 +230,10 @@ def status_text(root: Path) -> str:
             out = "\n".join((final.get("output") or "").splitlines()[-15:])
             lines.append(f"\n✗ Checks finaux en échec après {final['fixes']} tâche(s) de correction :\n{out}\n"
                          "  corrigez dans .factory/worktrees/_integration (ou la config), puis `factory recheck`")
-    pending = [f for f in tasks.minor_findings(s) if not f["followup"]]
+    pending = [f for f in tasks.minor_findings(s) if tasks.is_open(f)]
     if pending:
         lines.append(f"\n• {len(pending)} remarque(s) mineure(s) non bloquante(s) des revues : `factory findings`"
-                     " (puis `factory followup N…` pour en faire une tâche)")
+                     " (puis `factory followup N…` ou `factory findings --dismiss N…`)")
     n = len(errors.load_all(Layout(root).errors))
     if n:
         lines.append(f"\n⚠ {n} erreur(s) enregistrée(s) dans .factory/errors/ : `factory errors`")

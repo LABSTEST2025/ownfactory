@@ -101,6 +101,12 @@ def cmd_errors(a: argparse.Namespace) -> int:
 
 def cmd_findings(a: argparse.Namespace) -> int:
     root = _root(a.root)
+    if a.dismiss:
+        if not a.note:
+            raise ValueError("--dismiss exige --note \"raison\" (doublon, déjà corrigé, risque accepté…)")
+        project.dismiss(root, a.dismiss, a.note)
+        print(f"Remarque(s) écartée(s) : {', '.join(f'#{n}' for n in sorted(set(a.dismiss)))}")
+        return 0
     if a.json:
         print(json.dumps(tasks.minor_findings(Blackboard(Layout(root).state).read()), indent=2, ensure_ascii=False))
     else:
@@ -181,7 +187,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("findings", help="remarques mineures non bloquantes des revues des tâches mergées")
     s.add_argument("-v", "--verbose", action="store_true", help="texte complet et correction attendue")
-    s.add_argument("--open", action="store_true", help="seulement celles qui n'ont pas de tâche de suivi")
+    s.add_argument("--open", action="store_true", help="seulement celles ni confiées à un suivi ni écartées")
+    s.add_argument("--dismiss", type=int, nargs="+", metavar="N", help="écarter ces remarques sans tâche (exige --note)")
+    s.add_argument("--note", help="raison de l'écart (doublon, déjà corrigé, risque accepté…)")
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_findings)
 

@@ -502,6 +502,18 @@ class EndToEndTest(unittest.TestCase):
                              ["reviewer", "security"])
             open_lines = [l for l in project.findings_text(self.repo, open_only=True).splitlines() if l.startswith("#")]
             self.assertEqual([l.split()[0] for l in open_lines], ["#1", "#2", "#4"])
+            with self.assertRaisesRegex(tasks.TransitionError, "raison"):
+                project.dismiss(self.repo, [1], " ")
+            project.dismiss(self.repo, [1, 2], "duplicate of #4")
+            with self.assertRaisesRegex(tasks.TransitionError, "#2 déjà écartée"):
+                project.followup(self.repo, [2])
+            with self.assertRaisesRegex(tasks.TransitionError, "#3 déjà confiée"):
+                project.dismiss(self.repo, [3], "x")
+            self.assertIn("✗ écartée : duplicate of #4", project.findings_text(self.repo))
+            self.assertNotIn("#1 ", project.findings_text(self.repo, open_only=True))
+            self.assertIn("1 remarque(s) mineure(s)", project.status_text(self.repo))      # only #4 left open
+            self.assertEqual(cli.main(["--root", str(self.repo), "findings", "--dismiss", "4"]), 2)   # no --note
+            self.assertTrue(tasks.is_open(tasks.minor_findings(self.state())[3]))
             for _ in range(8):
                 if not any(sup.run_once() for sup in (coder, reviewer, security)):
                     break

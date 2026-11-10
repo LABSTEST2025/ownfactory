@@ -529,6 +529,7 @@ def minor_findings(state: dict) -> list[dict]:
     """Non-blocking findings of the approvals that led to each merge, numbered from 1 in task order
     (new tasks append, so numbers stay stable). `followup`: the follow-up task created for it, if any."""
     handled = {n: f["id"] for f in state.get("followups") or [] for n in f["findings"]}
+    dismissed = {n: d["note"] for d in state.get("dismissed") or [] for n in d["findings"]}
     out = []
     for t in state["tasks"]:
         if t["status"] != MERGED:
@@ -542,19 +543,39 @@ def minor_findings(state: dict) -> list[dict]:
                 n = len(out) + 1
                 out.append({"n": n, "task": t["id"], "role": r["role"], "file": f.get("file") or "",
                             "issue": f["issue"].strip(), "fix": (f.get("fix") or "").strip(),
-                            "followup": handled.get(n)})
+                            "followup": handled.get(n), "dismissed": dismissed.get(n)})
     return out
+
+
+def is_open(finding: dict) -> bool:
+    return not finding["followup"] and finding["dismissed"] is None
+
+
+def _check_open(found: dict[int, dict], numbers: list[int]) -> None:
+    unknown = [n for n in numbers if n not in found]
+    if not numbers or unknown:
+        raise TransitionError(f"remarque(s) inconnue(s) : {unknown or 'aucune choisie'} (voir `factory findings`)")
+    closed = [f"#{n} déjà confiée à {found[n]['followup']}" if found[n]["followup"] else f"#{n} déjà écartée"
+              for n in numbers if not is_open(found[n])]
+    if closed:
+        raise TransitionError(", ".join(closed))
+
+
+def dismiss_findings(state: dict, numbers: list[int], note: str, actor: str) -> None:
+    """Human: close minor findings without a task (duplicate, already fixed, accepted risk), with a reason."""
+    if not note.strip():
+        raise TransitionError("écarter une remarque exige une raison (--note)")
+    _check_open({f["n"]: f for f in minor_findings(state)}, numbers)
+    chosen = sorted(set(numbers))
+    state.setdefault("dismissed", []).append({"findings": chosen, "note": note.strip(), "by": actor, "at": now_iso()})
+    state["events"].append({"at": now_iso(), "task": None, "from": None, "to": None, "by": actor,
+                            "note": "remarques écartées : " + ", ".join(f"#{n}" for n in chosen) + f" — {note.strip()}"})
 
 
 def create_followup(state: dict, numbers: list[int], note: str, actor: str) -> str:
     """Human: turn minor findings into one code task. Reopens a finished goal (final checks run again)."""
     findings = {f["n"]: f for f in minor_findings(state)}
-    unknown = [n for n in numbers if n not in findings]
-    if not numbers or unknown:
-        raise TransitionError(f"remarque(s) inconnue(s) : {unknown or 'aucune choisie'} (voir `factory findings`)")
-    done = [n for n in numbers if findings[n]["followup"]]
-    if done:
-        raise TransitionError(", ".join(f"#{n} déjà confiée à {findings[n]['followup']}" for n in done))
+    _check_open(findings, numbers)
     followups = state.setdefault("followups", [])
     tid = f"followup-{len(followups) + 1}"
     chosen = [findings[n] for n in sorted(set(numbers))]
