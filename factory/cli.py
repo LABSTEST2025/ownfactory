@@ -86,8 +86,9 @@ def cmd_errors(a: argparse.Namespace) -> int:
         return 0
     for e in entries:
         lines = [l for l in (e.get("message") or "").splitlines() if l.strip()] or [""]
-        # check output ends with the verdict (e.g. "FAILED (failures=1)"); other messages lead with it
-        headline = lines[-1] if e.get("kind") == "checks_failed" else lines[0]
+        # command output ends with the verdict ("FAILED (failures=1)", "Error: …"): messages shaped
+        # "`cmd` :\n<output>" show their last line; other messages lead with it
+        headline = lines[-1] if e.get("kind") == "checks_failed" or lines[0].rstrip().endswith(":") else lines[0]
         print(f"{e.get('at', '?')}  {e.get('family', '?'):<13} {e.get('kind', '?'):<20} {e.get('task') or '-':<16} {headline.strip()[:90]}")
         if a.verbose:
             print(f"    à corriger : {e.get('where_to_fix')}")
