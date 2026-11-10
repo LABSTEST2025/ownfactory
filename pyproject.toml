@@ -17,4 +17,4 @@ build-backend = "setuptools.build_meta"
 include = ["factory*"]
 
 [tool.setuptools.package-data]
-factory = ["defaults/*.toml", "defaults/*.md", "defaults/contracts/*.md"]
+factory = ["defaults/**/*"]   # config, contrats, modèle .env, skills fournis (tous fichiers)

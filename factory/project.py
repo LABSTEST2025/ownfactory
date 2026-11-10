@@ -8,7 +8,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from factory import config, errors, gitops, results, tasks
+from factory import config, envfile, errors, gitops, results, tasks
 from factory.layout import ARCHIVE_DIRNAME, DIRNAME, SCRATCH_DIRNAME, Layout
 from factory.state import Blackboard
 
@@ -40,6 +40,10 @@ def init(root: Path, goal: str, config_path: Path | None = None, phases: list[st
     if not gitops.is_committed(root, str(goal_rel)):
         raise ProjectError(f"{goal_rel} doit être suivi par git et commité (les worktrees partent des commits)")
 
+    try:
+        envfile.ensure_untracked(root)
+    except envfile.EnvFileError as e:
+        raise ProjectError(str(e)) from e
     source = config.load(config_path or config.DEFAULT_CONFIG)  # validate before touching anything
     source.select_phases(phases)
     if not source.checks.strip() and not allow_no_checks:
@@ -53,7 +57,10 @@ def init(root: Path, goal: str, config_path: Path | None = None, phases: list[st
             shutil.rmtree(lay.dir)
             out = "\n".join((p.stdout + p.stderr).strip().splitlines()[-20:])
             raise ProjectError(f"installation du skill {rel} échouée (`{cmd}`) :\n{out}")
-    gitops.add_excludes(root, [f"{DIRNAME}/", f"{ARCHIVE_DIRNAME}/", f"{SCRATCH_DIRNAME}/", results.RESULT_FILE])
+    gitops.add_excludes(root, [f"{DIRNAME}/", f"{ARCHIVE_DIRNAME}/", f"{SCRATCH_DIRNAME}/", results.RESULT_FILE,
+                               f"/{envfile.ENV_FILE}"])
+    if not (root / envfile.EXAMPLE_FILE).exists():
+        shutil.copyfile(config.DEFAULTS_DIR / "env.example", root / envfile.EXAMPLE_FILE)
     if not gitops.branch_exists(root, cfg.integration_branch):
         gitops.git(root, "branch", cfg.integration_branch, "HEAD")
     gitops.ensure_worktree(root, lay.integration_wt, cfg.integration_branch, base=cfg.integration_branch)

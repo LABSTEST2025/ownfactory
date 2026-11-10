@@ -240,7 +240,8 @@ class EndToEndTest(unittest.TestCase):
         out = subprocess.run(["git", "worktree", "list"], cwd=self.repo, capture_output=True, text=True).stdout
         self.assertEqual(len(out.strip().splitlines()), 1)
         self.assertEqual(subprocess.run(["git", "status", "--porcelain"], cwd=self.repo,
-                                        capture_output=True, text=True).stdout, "")   # archive is git-ignored
+                                        capture_output=True, text=True).stdout,
+                         "?? .env.example\n")   # archive is git-ignored; the env template is the user's to commit
         project.init(self.repo, "goal.md", self.cfg_path, phases=[])          # a new run can start
 
     def test_clean_keeps_integration_branch_by_default(self):
@@ -427,6 +428,42 @@ class EndToEndTest(unittest.TestCase):
         self.assertNotIn("GH_TOKEN", names)
         self.assertNotIn("ANTHROPIC_API_KEY", names)                         # the fake provider allows none
         self.assertIn("FACTORY_TASK_ID", names)
+
+    def test_project_env_file_feeds_the_supervisor_only(self):
+        (self.repo / ".env").write_text("OPENROUTER_API_KEY=from-file\nGH_TOKEN=from-file\n")
+        self.cfg_path.write_text(self.cfg_path.read_text().replace(
+            '\nchecks = "ls *.txt', '\nchecks = "test -z \\"$OPENROUTER_API_KEY$GH_TOKEN\\" && ls *.txt', 1).replace(
+            'contract = "contracts/reviewer.md"\ntimeout_minutes = 45',
+            'contract = "contracts/reviewer.md"\ntimeout_minutes = 45\n'
+            'inputs = { code = ["echo key=$OPENROUTER_API_KEY"] }\ninputs_env_allow = ["OPENROUTER_API_KEY"]', 1))
+        text = self.cfg_path.read_text().replace('skills_flag = "--skill"\n',
+                                                 'skills_flag = "--skill"\ndeny_read_args = ["--deny", "{path}"]\n')
+        self.cfg_path.write_text(text)
+        prompts = self.tmp / "prompts"
+        prompts.mkdir()
+        with mock.patch.dict(os.environ, {"FAKE_PROMPT_DIR": str(prompts), "FAKE_REJECT_ROLE": "nobody",
+                                          "GH_TOKEN": "from-shell"}):
+            os.environ.pop("OPENROUTER_API_KEY", None)
+            self.start_code()
+            self.assertEqual(os.environ["GH_TOKEN"], "from-shell")            # the shell wins over .env
+            self.sup("coder").run_once()
+            self.sup("reviewer").run_once()
+        self.assertEqual(self.status("P1-a"), tasks.MERGED)                    # checks saw no secret
+        self.assertNotIn("OPENROUTER_API_KEY", (prompts / "P1-a.coder.env").read_text().split())
+        self.assertIn("key=from-file", (prompts / "P1-a.reviewer.txt").read_text())   # review tool got it
+        argv = (prompts / "P1-a.coder.argv").read_text().splitlines()
+        self.assertEqual(argv[-2:], ["--deny", str((self.repo / ".env").resolve())])
+        self.assertIn("/.env", (self.repo / ".git" / "info" / "exclude").read_text().splitlines())
+        self.assertTrue((self.repo / ".env.example").is_file())
+        self.assertIn(".env", config.load(Layout(self.repo).config).protected)
+
+    def test_init_refuses_a_tracked_env_file(self):
+        (self.repo / ".env").write_text("A=1\n")
+        sh(self.repo, "add", ".env")
+        sh(self.repo, "commit", "-qm", "oops")
+        with self.assertRaisesRegex(project.ProjectError, "suivi par git"):
+            project.init(self.repo, "goal.md", self.cfg_path, phases=[])
+        self.assertFalse(Layout(self.repo).dir.exists())
 
     def add_security_reviewer(self, chain='["reviewer", "security"]'):
         text = self.cfg_path.read_text().replace('[reviews]\ncode = ["reviewer"]', f'[reviews]\ncode = {chain}')

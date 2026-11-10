@@ -102,8 +102,22 @@ approbations précédentes de la même tentative, comme contexte.
 Les variables secrètes (`*_API_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `AWS_*`, `OPENROUTER_*`…,
 voir `secret_env`) sont retirées de l'environnement des agents **et des checks**, qui exécutent du
 code écrit par les agents. Chaque provider ne garde que celles dont sa CLI a besoin (`env_allow`,
-ex. `CLAUDE_CODE_OAUTH_TOKEN` pour claude). Les agents tournent sous votre compte : un secret stocké
-dans un fichier de votre home reste lisible, préférez un gestionnaire de secrets.
+ex. `CLAUDE_CODE_OAUTH_TOKEN` pour claude).
+
+Les secrets d'un projet vont dans **`<projet>/.env`** :
+
+```bash
+cp .env.example .env && chmod 600 .env   # .env.example est créé par `factory init`
+```
+
+- Seul le **superviseur** lit `.env`, à son démarrage. Une variable déjà définie dans le shell l'emporte.
+- Le filtrage ci-dessus s'applique ensuite : les agents et les checks n'en reçoivent rien, les
+  outils de revue seulement ce que liste `inputs_env_allow`.
+- `factory init` exclut `.env` de git (`.git/info/exclude`) et refuse de démarrer si `.env` est suivi.
+- `.env` est toujours protégé (`protected`) : une tâche qui le modifie est rejetée.
+- La lecture de `.env` est refusée aux agents claude (`deny_read_args`, une règle `Read(//…/.env)`).
+  C'est un garde-fou, pas une barrière : les agents tournent sous votre compte, un `cat` en shell le
+  lirait encore. Utilisez des clés dédiées, avec un plafond de dépense.
 
 ### De l'architecture aux capteurs
 

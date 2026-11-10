@@ -10,8 +10,11 @@ lease_minutes = 120         # une tâche réclamée depuis plus longtemps est re
 # Variables secrètes retirées de l'environnement des agents ET des checks (qui exécutent du code écrit
 # par les agents : un test pourrait afficher l'environnement). Chaque provider garde les siennes
 # (`env_allow`). Défaut : *_API_KEY, *_TOKEN, *_SECRET, *_PASSWORD, AWS_*, OPENROUTER_*, ANTHROPIC_*,
-# OPENAI_*… Les agents tournent sous votre compte : les secrets stockés dans des FICHIERS de votre
-# home restent lisibles ; préférez un gestionnaire de secrets (ex. `api_key_cmd` d'ocr).
+# OPENAI_*… Les secrets du projet vont dans `<projet>/.env` (modèle : `.env.example`, créé par init) :
+# seul le superviseur le lit ; une variable déjà définie dans le shell l'emporte. `.env` est exclu de git,
+# toujours protégé, et la lecture en est refusée aux agents claude (`deny_read_args`). Garde-fou, pas
+# barrière : les agents tournent sous votre compte et peuvent lire vos fichiers ; préférez des clés
+# dédiées avec un plafond de dépense.
 # secret_env = ["*_API_KEY", "*_TOKEN", "*_SECRET", "*_PASSWORD", "AWS_*"]
 rate_limit_pause_minutes = 15   # quota/limite du fournisseur : tâche rendue sans perdre d'essai, puis pause
 # Checks mécaniques : les capteurs sont DÉFINIS DANS LE PROJET (ruff, eslint, pyright, tsc, pytest,
@@ -119,6 +122,9 @@ required_markers = ["verification", "import-rules"]   # sections vérifiées par
 command = ["claude", "-p", "--permission-mode", "auto"]
 env_allow = ["ANTHROPIC_*", "CLAUDE_CODE_OAUTH_TOKEN"]   # secrets dont la CLI claude a besoin
 skills_flag = "--plugin-dir"   # option qui charge UN dossier de skill pour la session (répétée par skill)
+# Arguments ajoutés quand le projet a un .env, pour en interdire la lecture ({path} = son chemin absolu ;
+# `//` = chemin absolu dans les règles de permission de claude).
+deny_read_args = ["--disallowedTools", "Read(/{path})"]
 
 [providers.codex]
 command = ["codex", "exec", "--sandbox", "workspace-write", "-"]

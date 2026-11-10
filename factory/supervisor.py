@@ -18,7 +18,7 @@ import traceback
 from collections.abc import Callable
 from pathlib import Path
 
-from factory import config, errors, gitops, prompts, results, tasks
+from factory import config, envfile, errors, gitops, prompts, results, tasks
 from factory.layout import Layout
 from factory.state import Blackboard, file_lock
 
@@ -58,6 +58,7 @@ class Supervisor:
     def __init__(self, root: Path, role_name: str, agent_id: str, log: Callable[[str], None] = print):
         self.lay = Layout(Path(root))
         self.cfg = config.load(self.lay.config)
+        envfile.load(self.lay.root)   # project secrets, for the supervisor itself (scrubbed for agents)
         if role_name not in self.cfg.roles:
             raise config.ConfigError(f"rôle inconnu : {role_name} (connus : {', '.join(self.cfg.roles)})")
         self.role = self.cfg.roles[role_name]
@@ -190,7 +191,7 @@ class Supervisor:
     # ---- agent execution --------------------------------------------------
 
     def _run_agent(self, prompt: str, task: dict, wt: Path, result_path: Path) -> tuple[int, bool]:
-        cmd = self.cfg.agent_command(self.role)
+        cmd = self.cfg.agent_command(self.role, self.lay.root)
         env = config.scrub_env(dict(os.environ), self.cfg.secret_env, self.cfg.env_allow.get(self.role.provider, ())) | {
             "FACTORY_ROLE": self.role.name,
             "FACTORY_AGENT_ID": self.agent_id,

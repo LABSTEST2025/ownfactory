@@ -9,7 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from factory import config, errors, gitops, project, tasks
+from factory import config, envfile, errors, gitops, project, tasks
 from factory.layout import Layout
 from factory.state import Blackboard
 from factory.supervisor import Supervisor
@@ -27,6 +27,8 @@ def cmd_init(a: argparse.Namespace) -> int:
     print(f"Factory initialisée dans {lay.dir}")
     print("Pipeline : " + " → ".join([ph["name"] for ph in s["phases"]] + ["plan", "code"]))
     print(f"Configuration figée : {lay.config}")
+    if not (root / envfile.ENV_FILE).exists():
+        print(f"Secrets (clés d'API des outils de revue…) : `cp {envfile.EXAMPLE_FILE} {envfile.ENV_FILE}` puis remplissez-le.")
     print("Suite : `factory up` (ou `factory agent <rôle>` dans plusieurs terminaux), puis `factory status`.")
     return 0
 
@@ -207,6 +209,6 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.fn(args)
-    except (config.ConfigError, project.ProjectError, gitops.GitError, tasks.TransitionError, KeyError, ValueError) as e:
+    except (config.ConfigError, envfile.EnvFileError, project.ProjectError, gitops.GitError, tasks.TransitionError, KeyError, ValueError) as e:
         print(f"erreur : {e}", file=sys.stderr)
         return 2

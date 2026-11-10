@@ -20,6 +20,8 @@ SUPPRESSION_MODES = ("review", "reject", "off")
 # written by agents). A provider keeps the ones its own CLI needs (`env_allow`).
 DEFAULT_SECRET_ENV = ["*_API_KEY", "*_API_KEYS", "*_TOKEN", "*_SECRET", "*_SECRET_*", "*_PASSWORD", "*_CREDENTIALS",
                       "AWS_*", "OPENROUTER_*", "ANTHROPIC_*", "OPENAI_*", "GEMINI_*", "GOOGLE_API_*"]
+# Protected whatever the config says: the project's secrets file (factory/envfile.py).
+ALWAYS_PROTECTED = (".env",)
 
 
 def scrub_env(env: dict[str, str], deny: tuple[str, ...] | list[str],
@@ -86,6 +88,7 @@ class Config:
     env_allow: dict[str, tuple[str, ...]]   # provider -> secret variables its CLI needs
     secret_env: tuple[str, ...]             # variables removed from the agents' and checks' environment
     skills_flags: dict[str, str]    # provider -> CLI flag that loads one skill folder (e.g. --plugin-dir)
+    deny_read_args: dict[str, tuple[str, ...]]   # provider -> args forbidding to read the .env ({path})
     roles: dict[str, Role]
     reviews: dict[str, tuple[str, ...]]   # task kind -> reviewer roles that must approve, in order
     skills_setup: dict[str, str]    # skill folder -> install command, run by `init` in the frozen copy
@@ -116,11 +119,15 @@ class Config:
     def referenced_dirs(self) -> list[str]:
         return sorted({s for r in self.roles.values() for s in r.skills})
 
-    def agent_command(self, role: Role) -> list[str]:
-        """Provider command for a role, with one skills flag per skill folder (absolute paths)."""
+    def agent_command(self, role: Role, root: Path | None = None) -> list[str]:
+        """Provider command for a role, with one skills flag per skill folder (absolute paths) and,
+        when the project `root` has a .env, the provider's arguments forbidding to read it."""
+        from factory import envfile
         cmd = list(self.providers[role.provider])
         for rel in role.skills:
             cmd += [self.skills_flags[role.provider], str((self.base_dir / rel).resolve())]
+        if root is not None:
+            cmd += envfile.deny_args(self.deny_read_args.get(role.provider, ()), root)
         return cmd
 
 
@@ -152,6 +159,7 @@ def load(path: Path) -> Config:
     providers: dict[str, list[str]] = {}
     skills_flags: dict[str, str] = {}
     env_allow: dict[str, tuple[str, ...]] = {}
+    deny_read_args: dict[str, tuple[str, ...]] = {}
     for name, p in providers_raw.items():
         cmd = p.get("command")
         _require(isinstance(cmd, list) and cmd and all(isinstance(c, str) and c for c in cmd),
@@ -161,6 +169,11 @@ def load(path: Path) -> Config:
         _require(isinstance(allow, list) and all(isinstance(a, str) and a for a in allow),
                  f"providers.{name}.env_allow doit être une liste de noms ou motifs de variables")
         env_allow[name] = tuple(allow)
+        deny = p.get("deny_read_args", [])
+        _require(isinstance(deny, list) and all(isinstance(a, str) and a for a in deny)
+                 and (not deny or any("{path}" in a for a in deny)),
+                 f"providers.{name}.deny_read_args doit être une liste d'arguments contenant {{path}}")
+        deny_read_args[name] = tuple(deny)
         flag = p.get("skills_flag")
         if flag is not None:
             _require(isinstance(flag, str) and flag.startswith("-"), f"providers.{name}.skills_flag doit être une option, ex. \"--plugin-dir\"")
@@ -253,7 +266,7 @@ def load(path: Path) -> Config:
     protected = f.get("protected", [])
     _require(isinstance(protected, list) and all(isinstance(x, str) and x.strip() for x in protected),
              "factory.protected doit être une liste de chemins ou motifs")
-    protected = tuple(x.strip() for x in protected)
+    protected = tuple(dict.fromkeys([x.strip() for x in protected] + list(ALWAYS_PROTECTED)))
     suppressions = f.get("suppressions", "review")
     _require(suppressions in SUPPRESSION_MODES, f"factory.suppressions doit valoir {SUPPRESSION_MODES}")
 
@@ -282,6 +295,7 @@ def load(path: Path) -> Config:
         env_allow=env_allow,
         secret_env=secret_env,
         skills_flags=skills_flags,
+        deny_read_args=deny_read_args,
         roles=roles,
         reviews=reviews,
         skills_setup=skills_setup,
