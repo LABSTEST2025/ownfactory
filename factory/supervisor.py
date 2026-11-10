@@ -620,6 +620,16 @@ class Supervisor:
         self.log(f"audit terminé : {len(findings)} résultat(s), rapport {run_dir.relative_to(self.lay.root)}/REPORT.md")
         return True
 
+    def _drop_worktree(self, tid: str) -> None:
+        """A merged task's worktree is no longer needed (its branch is kept). Never fatal: `clean` sweeps."""
+        wt = self.lay.task_wt(tid)
+        if not wt.exists():
+            return
+        try:
+            gitops.remove_worktree(self.lay.root, wt)
+        except gitops.GitError as e:
+            self.log(f"{tid} : worktree non supprimé ({e}) ; `factory clean` s'en chargera")
+
     def _validate_audit(self, run_dir: Path) -> str | None:
         if not (run_dir / "findings.json").is_file():
             return "findings.json absent du dossier de sortie de l'audit"
@@ -660,7 +670,9 @@ class Supervisor:
 
             if not ok:
                 self._error("merge_conflict", info[-4000:])
-            self._apply(tid, tasks.APPROVED, finish)
+            merged = self._apply(tid, tasks.APPROVED, finish) and ok
             self._current = None
+            if merged and not self.cfg.keep_merged_worktrees:
+                self._drop_worktree(tid)
             self.log(f"{tid} : {'mergée ' + info[:12] if ok else 'BLOCKED (conflit de merge)'}")
             return True

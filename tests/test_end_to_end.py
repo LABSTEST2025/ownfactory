@@ -123,6 +123,19 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(self.status("P1"), tasks.MERGED)
         self.assertFalse((Layout(self.repo).task_wt("P1") / "__pycache__").exists())
 
+    def test_merged_worktree_is_removed_but_its_branch_kept(self):
+        self.start_code()
+        lay = Layout(self.repo)
+        self.assertFalse(lay.task_wt("P1").exists())                       # plan merged: worktree gone
+        self.assertTrue(gitops.branch_exists(self.repo, lay.task_branch("P1")))
+        self.assertNotIn(str(lay.task_wt("P1")), gitops.git(self.repo, "worktree", "list").stdout)
+
+    def test_merged_worktrees_can_be_kept(self):
+        self.cfg_path.write_text(self.cfg_path.read_text().replace(
+            "keep_merged_worktrees = false", "keep_merged_worktrees = true", 1))
+        self.start_code()
+        self.assertTrue(Layout(self.repo).task_wt("P1").exists())
+
     def test_blocked_by_invalid_reviews_records_why(self):
         project.init(self.repo, "goal.md", self.cfg_path, phases=[])
         self.sup("planner").run_once()

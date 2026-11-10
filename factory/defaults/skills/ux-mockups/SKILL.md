@@ -5,53 +5,38 @@ description: Produce static HTML/CSS mockups of every screen and every state of 
 
 # UX mockups
 
-The written UX spec says how the product behaves. The mockups show what each screen looks like,
-in every state, with its real content. Coders build from them and reviewers compare the result
-with them, so they must be complete and exact, not pretty pictures.
+The written UX spec says how the product behaves; the mockups show what each screen looks like, in
+every state, with its real content. Coders build from them and reviewers compare against them: they
+must be complete and exact. The visual direction itself (palette, type, layout, quality floor) comes
+from the `frontend-design` skill when it is available; this skill covers the deliverable.
 
-## Where and how
+## Files
 
-- Folder: `docs/factory/ux/mockups/`. Nothing outside `docs/factory/` may change.
-- `index.html`: the list of screens, each linking to its file, with the FRs it serves.
-- One file per screen: `<screen-id>.html` (ids from the spec's inventory, kebab-case).
-- `mockups.css`: shared styles. Design tokens first, as CSS custom properties on `:root`
-  (colors, type scale, spacing, radii), matching the design system section of the spec.
-- **Static and self-contained.** Opens with `file://`, no build, no framework, no CDN, no remote
-  font or image. JavaScript only if a state cannot be shown otherwise (prefer showing states side by side).
-- If the repository already has a UI, reuse its tokens, components' look and wording: read its
-  styles first. A mockup that contradicts the existing product is a defect.
-- For a new UI, set the visual direction (palette, type, layout) with the `frontend-design` skill
-  when it is available, and record the resulting tokens in the spec's design system section:
-  coders will apply the same skill and must land on the same tokens. You cannot confirm the
-  direction with the client: state it as a decision in the spec; the human gate reviews it.
-- Typefaces are never loaded remotely: use a system font stack, or commit the font files in
-  `mockups/fonts/` with their licence (open licences only) so coders can ship the same files.
+- In `docs/factory/ux/mockups/` only (nothing outside `docs/factory/` may change):
+  `index.html` (screens, each linked, with the FRs it serves), one `<screen-id>.html` per screen of the
+  spec's inventory, and `mockups.css` holding the design tokens as custom properties on `:root`.
+- **Self-contained:** opens with `file://`; no build, framework, CDN, remote font or image. Fonts are a
+  system stack or files committed in `mockups/fonts/` with an open licence. JavaScript only when a state
+  cannot be shown otherwise.
+- An existing UI wins: reuse its tokens, look and wording. For a new UI, record the chosen tokens in the
+  spec's design system section, as a decision the human gate reviews.
 
-## What each screen file contains
+## Each screen file
 
-1. A header comment: screen id, purpose, FRs served, journeys it appears in.
-2. **Every state as its own labelled section**, side by side or stacked:
-   `<section class="state" aria-label="empty">` … default, empty, loading, error, partial,
-   success, no permission — every state the spec lists for this screen.
-3. **Real content**: real labels, button texts, error messages, realistic data (names, amounts,
-   dates in the spec's formats). No lorem ipsum, no grey placeholder bars: coders copy these texts.
-4. **Annotations** for what a static page cannot show: `<aside class="note">` numbered callouts
-   for interactions, validation rules, focus order, transitions (with the spec section they implement).
-5. **Responsive behavior**: lay out at the widths the spec requires with media queries, or show
-   the narrow and wide layouts side by side when they differ structurally.
+1. A header comment: screen id, purpose, FRs, journeys.
+2. **Every state the spec lists**, each in its own labelled section
+   (`<section class="state" aria-label="empty">`): default, empty, loading, error, partial, success,
+   no permission…
+3. **Real content**: the actual labels, messages and realistic data in the spec's formats. No lorem
+   ipsum, no placeholder bars: coders copy these texts.
+4. **Numbered notes** (`<aside class="note">`) for what a static page cannot show: interactions,
+   validation, focus order, transitions, each with the spec section it implements.
+5. Narrow and wide layouts when they differ structurally. Semantic HTML throughout: the mockup is
+   also the accessibility reference.
 
-## Quality bar
+## Done when
 
-- **Semantic HTML**: `button`, `label` + `input`, headings in order, landmarks. The mockup is
-  the accessibility reference: visible focus style, contrast ≥ 4.5:1 for text, targets ≥ 44px on touch.
-- **One source of truth**: the spec states behavior, the mockups state layout and look. Each
-  screen in the spec links to its mockup; nothing in a mockup contradicts the spec. When you
-  change one, update the other.
-- **Coverage**: every screen in the inventory has a mockup; every state the spec names appears.
-- Consistent tokens everywhere: no one-off colors or spacings outside `mockups.css`.
-
-## Checking your work
-
-If a headless browser is available, screenshot each file at the target widths to check layout,
-overflow and contrast. Save screenshots in `.factory-scratch/` (never committed), not in `docs/`.
-If no browser is available, say in your summary that the mockups were not rendered.
+- Every screen of the inventory has a file and every named state appears.
+- Spec and mockups agree and link to each other; no colour or spacing outside `mockups.css`.
+- If a headless browser is available, you looked at each file at the target widths (screenshots in
+  `.factory-scratch/`, never in `docs/`); otherwise your summary says they were not rendered.

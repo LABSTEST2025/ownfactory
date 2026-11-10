@@ -98,6 +98,7 @@ class Config:
     suppressions: str           # added noqa/ts-ignore/skip…: "review" (reviewer demands a reason), "reject", "off"
     rate_limit_pause_minutes: int   # pause of a supervisor whose agent hit its provider's limit
     post_worktree: str
+    keep_merged_worktrees: bool     # False: a task's worktree is removed once merged (its branch stays)
     review_diff_limit: int
     plan_to_code: str
     docs_dir: str
@@ -342,6 +343,7 @@ def load(path: Path) -> Config:
         suppressions=suppressions,
         rate_limit_pause_minutes=f.get("rate_limit_pause_minutes", 15),
         post_worktree=f.get("post_worktree", ""),
+        keep_merged_worktrees=f.get("keep_merged_worktrees", False),
         review_diff_limit=f.get("review_diff_limit", 60000),
         plan_to_code=trigger,
         docs_dir=docs_dir,
@@ -358,6 +360,7 @@ def load(path: Path) -> Config:
         audit=audit,
     )
     _require(bool(cfg.integration_branch), "factory.integration_branch est vide")
+    _require(isinstance(cfg.keep_merged_worktrees, bool), "factory.keep_merged_worktrees doit valoir true ou false")
     _require(isinstance(cfg.max_attempts, int) and cfg.max_attempts >= 1, "factory.max_attempts doit être >= 1")
     _require(isinstance(cfg.lease_minutes, int) and cfg.lease_minutes >= 1, "factory.lease_minutes doit être >= 1")
     _require(isinstance(cfg.rate_limit_pause_minutes, int) and cfg.rate_limit_pause_minutes >= 1,

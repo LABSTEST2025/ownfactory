@@ -58,6 +58,9 @@ protected = [
 # tâche renvoyée ; "off".
 suppressions = "review"
 post_worktree = ""          # préparation de chaque worktree neuf, ex. "uv sync" ou "npm ci"
+# Worktree d'une tâche supprimé dès son merge (place disque : node_modules, .venv…). Sa branche reste :
+# une phase renvoyée par `factory revise` retrouve un worktree neuf. true : les garder pour inspection.
+keep_merged_worktrees = false
 review_diff_limit = 60000   # taille max (caractères) du diff injecté dans le prompt du reviewer
 
 [transitions]

@@ -284,7 +284,8 @@ Le log complet de chaque appel d'agent est dans `.factory/logs/`.
 - **Machine à états** (`factory/tasks.py`) : `TODO → IN_PROGRESS → REVIEWING → MERGED`,
   avec `BLOCKED` ; toute transition non listée est refusée.
 - **Blackboard** (`.factory/state.json`) partagé sous verrou de fichier.
-- **Worktree git par tâche** (`.factory/worktrees/<id>`, branche `factory/task/<id>`).
+- **Worktree git par tâche** (`.factory/worktrees/<id>`, branche `factory/task/<id>`), supprimé dès le
+  merge (la branche reste ; `keep_merged_worktrees = true` pour les garder).
 - **Fichier résultat** `.factory-result.json` écrit par l'agent et validé par le
   superviseur ; un résultat invalide ne change jamais l'état.
 - **Garde-fous** : bail (`lease_minutes`) pour les agents plantés, circuit breaker
