@@ -699,7 +699,12 @@ def accept_audit(state: dict, actor: str) -> None:
 
 def rerun_audit(state: dict, actor: str) -> None:
     """Human: audit again (after fixes, or after a failure). Earlier findings keep their numbers."""
-    a = state.setdefault("audit", new_audit(True))
+    a = state.get("audit")
+    if not a or not a.get("required"):     # run created without the audit (or before it existed)
+        state["audit"] = new_audit(True)
+        state["events"].append({"at": now_iso(), "task": AUDIT_ID, "from": None, "to": PENDING, "by": actor,
+                                "note": "audit de sécurité demandé"})
+        return
     if a["status"] in (PENDING, RUNNING):
         raise TransitionError(f"l'audit est déjà {'en attente' if a['status'] == PENDING else 'en cours'}")
     if a.get("findings"):

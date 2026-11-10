@@ -586,6 +586,21 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(labels, ["audit", "audit", "audit-2", "audit-2"])
         self.assertTrue((self.repo / ".factory" / "audit" / "run-2").is_dir())
 
+    def test_audit_can_be_requested_on_a_run_created_without_it(self):
+        self.start_code()
+        self.run_all()
+        with Blackboard(Layout(self.repo).state).modify() as s:          # state written before the audit existed
+            del s["audit"]
+        self.assertTrue(tasks.goal_complete(self.state()))
+        self.cfg_path = Layout(self.repo).config                           # enable it in the frozen config
+        shutil.copyfile(config.DEFAULTS_DIR / "contracts" / "security-audit.md",
+                        Layout(self.repo).dir / "contracts" / "security-audit.md")
+        self.enable_audit()
+        project.audit(self.repo)
+        self.assertFalse(tasks.goal_complete(self.state()))
+        self.run_all()
+        self.assertEqual(self.state()["audit"]["status"], tasks.DONE)
+
     def test_invalid_audit_is_retried_then_fails_and_can_be_rerun(self):
         self.enable_audit()
         self.start_code()
