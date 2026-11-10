@@ -173,3 +173,35 @@ class ReviewChainAndEnvTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AuditConfigTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        shutil.copytree(config.DEFAULTS_DIR, self.tmp / "cfg")
+        self.path = self.tmp / "cfg" / "factory.toml"
+        self.text = self.path.read_text()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_defaults(self):
+        a = config.load(self.path).audit
+        self.assertTrue(a.enabled)
+        self.assertEqual((a.role, a.profile, a.budget), ("security-auditor", "quick", 0))
+        self.assertEqual(len(a.validate), 2)
+        self.assertIn("contracts/security-audit.md", config.load(self.path).referenced_files())
+
+    def test_absent_section_disables_the_audit(self):
+        start = self.text.index("[security_audit]")
+        end = self.text.index("# Chaîne de revue")
+        self.path.write_text(self.text[:start] + self.text[end:])
+        self.assertFalse(config.load(self.path).audit.enabled)
+
+    def test_invalid(self):
+        for old, new in [('profile = "quick"', 'profile = "huge"'), ('role = "security-auditor"', 'role = "ghost"'),
+                         ("timeout_minutes = 240", "timeout_minutes = 0"), ("enabled = true", 'enabled = "yes"'),
+                         ("enabled = true", "enabled = true\nbugdet = 3")]:
+            self.path.write_text(self.text.replace(old, new, 1))
+            with self.subTest(new=new), self.assertRaises(config.ConfigError):
+                config.load(self.path)

@@ -1,4 +1,4 @@
-"""Command line: `factory init|status|errors|findings|followup|agent|up|proceed|revise|recheck|unblock|clean|validate`."""
+"""Command line: `factory init|status|errors|findings|followup|audit|agent|up|proceed|revise|recheck|unblock|clean|validate`."""
 
 from __future__ import annotations
 
@@ -122,7 +122,16 @@ def cmd_followup(a: argparse.Namespace) -> int:
 
 def cmd_proceed(a: argparse.Namespace) -> int:
     created = project.proceed(_root(a.root), a.task_id)
+    if a.task_id == tasks.AUDIT_ID:
+        print("Audit de sécurité validé.")
+        return 0
     print(f"{len(created)} tâche(s) créée(s) : {', '.join(created)}")
+    return 0
+
+
+def cmd_audit(a: argparse.Namespace) -> int:
+    project.audit(_root(a.root))
+    print("Audit de sécurité en attente : le prochain superviseur du rôle auditeur le lance.")
     return 0
 
 
@@ -210,7 +219,7 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("up", help="lancer tous les superviseurs du [pool]")
     s.set_defaults(fn=cmd_up)
 
-    s = sub.add_parser("proceed", help="barrière humaine : valider une phase ou un plan mergé et lancer l'étape suivante")
+    s = sub.add_parser("proceed", help="barrière humaine : valider une phase ou un plan mergé (ou `audit` : l'audit trié)")
     s.add_argument("task_id")
     s.set_defaults(fn=cmd_proceed)
 
@@ -218,6 +227,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("task_id")
     s.add_argument("--note", required=True)
     s.set_defaults(fn=cmd_revise)
+
+    s = sub.add_parser("audit", help="(re)lancer l'audit de sécurité final (après des corrections ou un échec)")
+    s.set_defaults(fn=cmd_audit)
 
     s = sub.add_parser("recheck", help="relancer les checks finaux après un échec (correction manuelle, config)")
     s.set_defaults(fn=cmd_recheck)

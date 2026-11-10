@@ -117,6 +117,24 @@ soulevées la revoient, et les checks finaux repassent : l'objectif est rouvert.
 une remarque sans tâche (doublon, déjà corrigée, risque accepté), avec sa raison. `factory status`
 signale les remarques encore ouvertes : ni confiées à un suivi, ni écartées.
 
+### Audit de sécurité final
+
+Une fois tout mergé et les checks finaux au vert, le superviseur du rôle `security-auditor` lance le
+skill `security-audit` en mode « full audit » sur la branche d'intégration (`[security_audit]`, profil
+`quick` par défaut).
+
+- **Lecture seule, sans exécuter le code** : il n'y a pas de bac à sable. Ce qui ne s'établit pas à la
+  lecture devient un résultat « à valider ». Rien ne merge pendant l'audit.
+- **Outils** (`inputs`) : semgrep, gitleaks, `ocr scan`… lancés par le superviseur avant l'audit ;
+  leur sortie est donnée à l'auditeur comme pistes à vérifier.
+- **Contrôle du rapport** : le superviseur relance les validateurs du skill (`validate`). Un rapport
+  invalide, un timeout ou un fichier suivi modifié comptent comme une tentative ratée.
+- **Le rapport est conservé** dans `.factory/audit/run-N/` (`REPORT.md`, `findings.json`…).
+- **Les résultats rejoignent `factory findings`** (failles confirmées avec leur gravité, points à
+  valider). Rien n'est corrigé automatiquement : vous triez avec `factory followup` ou
+  `--dismiss`, puis `factory proceed audit`. Une tâche de suivi est revue par l'auditeur.
+- `factory audit` relance un audit, après des corrections ou un échec définitif.
+
 ### Secrets
 
 Les variables secrètes (`*_API_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `AWS_*`, `OPENROUTER_*`…,

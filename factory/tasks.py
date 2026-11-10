@@ -40,6 +40,8 @@ ALLOWED = {
 }
 CLAIMED = (IN_PROGRESS, REVIEWING)
 PENDING, PASSED, FAILED = "pending", "passed", "failed"   # final checks status
+RUNNING, DONE, ACCEPTED = "running", "done", "accepted"   # final security audit (with PENDING, FAILED)
+AUDIT_ID = "audit"
 PLAN, CODE = "plan", "code"
 INITIAL_PLAN_ID = "P1"
 ITEM_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
@@ -57,7 +59,14 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def new_state(spec: str, phases: list[dict] | tuple[dict, ...] = (), final_checks: bool = False) -> dict:
+def new_audit(required: bool) -> dict:
+    return {"required": required, "status": PENDING, "attempt": 0, "claimed_by": None, "claimed_at": None,
+            "lease_minutes": None, "run_dir": None, "summary": None, "complete": None, "findings": [],
+            "after_tasks": None}
+
+
+def new_state(spec: str, phases: list[dict] | tuple[dict, ...] = (), final_checks: bool = False,
+              audit: bool = False) -> dict:
     """`phases`: the run's upstream phases in order, each {name, artifact, desc, done_when}.
     `final_checks`: the goal is only complete once the final checks passed on the integration."""
     return {
@@ -65,6 +74,7 @@ def new_state(spec: str, phases: list[dict] | tuple[dict, ...] = (), final_check
         "goal": {"spec": spec, "created_at": now_iso()},
         "phases": [dict(ph) for ph in phases],
         "final": {"required": final_checks, "status": PENDING, "fixes": 0, "output": None},
+        "audit": new_audit(audit),
         "tasks": [],
         "events": [],
     }
@@ -245,6 +255,12 @@ def release_expired(state: dict, lease_minutes: int, now: datetime | None = None
                 back = TODO if t["status"] == IN_PROGRESS else TO_REVIEW
                 move(state, t, back, "supervisor", f"bail expiré ({t['claimed_by']})")
                 released.append(t["id"])
+    a = state.get("audit") or {}
+    if a.get("status") == RUNNING and a.get("claimed_at"):
+        if now - datetime.fromisoformat(a["claimed_at"]) > timedelta(minutes=a.get("lease_minutes") or lease_minutes):
+            _audit_event(state, a, PENDING, "supervisor", f"bail expiré ({a['claimed_by']})")
+            a["status"], a["claimed_by"], a["claimed_at"] = PENDING, None, None
+            released.append(AUDIT_ID)
     return released
 
 
@@ -531,7 +547,25 @@ def minor_findings(state: dict) -> list[dict]:
     handled = {n: f["id"] for f in state.get("followups") or [] for n in f["findings"]}
     dismissed = {n: d["note"] for d in state.get("dismissed") or [] for n in d["findings"]}
     out = []
-    for t in state["tasks"]:
+    audit = state.get("audit") or {}
+
+    def add(task: str, role: str, severity: str, file: str, issue: str, fix: str) -> None:
+        n = len(out) + 1
+        out.append({"n": n, "task": task, "role": role, "severity": severity, "file": file, "issue": issue.strip(),
+                    "fix": fix.strip(), "followup": handled.get(n), "dismissed": dismissed.get(n)})
+
+    # every audit report, past ones included, at the place it had when it ran: numbers stay stable
+    audits = [a for a in [*(state.get("past_audits") or []), audit] if a.get("after_tasks") is not None]
+
+    def add_audits(position: int) -> None:
+        for k, a in enumerate(audits):
+            if a["after_tasks"] == position:
+                label = AUDIT_ID if k == 0 else f"{AUDIT_ID}-{k + 1}"
+                for f in a.get("findings") or []:
+                    add(label, a.get("role") or "security-auditor", f["severity"], f["file"], f["issue"], f["fix"])
+
+    for i, t in enumerate(state["tasks"]):
+        add_audits(i)
         if t["status"] != MERGED:
             continue
         for r in t.get("reviews") or []:
@@ -540,10 +574,8 @@ def minor_findings(state: dict) -> list[dict]:
             for f in r.get("findings") or []:
                 if f.get("severity", "major") != "minor":
                     continue
-                n = len(out) + 1
-                out.append({"n": n, "task": t["id"], "role": r["role"], "file": f.get("file") or "",
-                            "issue": f["issue"].strip(), "fix": (f.get("fix") or "").strip(),
-                            "followup": handled.get(n), "dismissed": dismissed.get(n)})
+                add(t["id"], r["role"], "minor", f.get("file") or "", f["issue"], f.get("fix") or "")
+    add_audits(len(state["tasks"]))
     return out
 
 
@@ -579,11 +611,11 @@ def create_followup(state: dict, numbers: list[int], note: str, actor: str) -> s
     followups = state.setdefault("followups", [])
     tid = f"followup-{len(followups) + 1}"
     chosen = [findings[n] for n in sorted(set(numbers))]
-    items = "\n".join(f"- #{f['n']} ({f['task']}, {f['role']}) {f['file']} {f['issue']}"
+    items = "\n".join(f"- #{f['n']} ({f['task']}, {f['role']}, {f['severity']}) {f['file']} {f['issue']}"
                       + (f" -> expected: {f['fix']}" if f["fix"] else "") for f in chosen)
     task = new_task(
         tid, CODE,
-        desc="Address these non-blocking findings that reviewers raised on merged tasks:\n" + items
+        desc="Address these findings that reviewers or the security audit raised on merged work:\n" + items
              + (f"\n\nNote from the human: {note}" if note else ""),
         done_when="Each listed finding is fixed with a regression test where it applies, or argued against "
                   "with evidence in the summary; nothing else changes.",
@@ -607,4 +639,72 @@ def pending_gates(state: dict) -> list[dict]:
 
 def goal_complete(state: dict) -> bool:
     final = state.get("final") or {}
-    return all_merged(state) and (not final.get("required") or final.get("status") == PASSED)
+    audit = state.get("audit") or {}
+    return (all_merged(state) and (not final.get("required") or final.get("status") == PASSED)
+            and (not audit.get("required") or audit.get("status") == ACCEPTED))
+
+
+# ---- final security audit ---------------------------------------------------
+
+def _audit_event(state: dict, audit: dict, to: str, actor: str, note: str) -> None:
+    state["events"].append({"at": now_iso(), "task": AUDIT_ID, "from": audit["status"], "to": to, "by": actor,
+                            "note": note})
+
+
+def audit_due(state: dict) -> bool:
+    """Everything merged and the final checks green: the code the audit reads is the final one."""
+    audit, final = state.get("audit") or {}, state.get("final") or {}
+    return (bool(audit.get("required")) and audit.get("status") == PENDING and all_merged(state)
+            and (not final.get("required") or final.get("status") == PASSED))
+
+
+def claim_audit(state: dict, agent_id: str, lease_minutes: int) -> dict | None:
+    if not audit_due(state):
+        return None
+    a = state["audit"]
+    _audit_event(state, a, RUNNING, agent_id, "audit de sécurité lancé")
+    a.update(status=RUNNING, attempt=a["attempt"] + 1, claimed_by=agent_id, claimed_at=now_iso(),
+             lease_minutes=lease_minutes)
+    return a
+
+
+def hand_back_audit(state: dict, agent_id: str, note: str, count: bool = False, max_attempts: int = 3) -> None:
+    """Audit not done: back to PENDING; `count`: the attempt is spent (FAILED once they are exhausted)."""
+    a = state["audit"]
+    if not count:
+        a["attempt"] -= 1
+    to = FAILED if count and a["attempt"] >= max_attempts else PENDING
+    _audit_event(state, a, to, agent_id, note[:200])
+    a.update(status=to, claimed_by=None, claimed_at=None)
+    if count:
+        a.setdefault("errors", []).append({"attempt": a["attempt"], "reason": note})
+
+
+def record_audit(state: dict, agent_id: str, role: str, run_dir: str, summary: str, complete: bool,
+                 findings: list[dict]) -> None:
+    """Audit report retained: the run waits for a human to triage it (`factory proceed audit`)."""
+    a = state["audit"]
+    _audit_event(state, a, DONE, agent_id, f"{len(findings)} résultat(s) à trier")
+    a.update(status=DONE, claimed_by=None, claimed_at=None, run_dir=run_dir, summary=summary, complete=complete,
+             findings=findings, role=role, after_tasks=len(state["tasks"]))
+
+
+def accept_audit(state: dict, actor: str) -> None:
+    a = state.get("audit") or {}
+    if a.get("status") != DONE:
+        raise TransitionError(f"aucun audit de sécurité à valider (état : {a.get('status', 'absent')})")
+    _audit_event(state, a, ACCEPTED, actor, "audit trié et validé par l'humain")
+    a["status"] = ACCEPTED
+
+
+def rerun_audit(state: dict, actor: str) -> None:
+    """Human: audit again (after fixes, or after a failure). Earlier findings keep their numbers."""
+    a = state.setdefault("audit", new_audit(True))
+    if a["status"] in (PENDING, RUNNING):
+        raise TransitionError(f"l'audit est déjà {'en attente' if a['status'] == PENDING else 'en cours'}")
+    if a.get("findings"):
+        # keep the previous audit's findings as they were numbered, under their own entry
+        state.setdefault("past_audits", []).append({k: a[k] for k in ("run_dir", "summary", "complete", "findings",
+                                                                    "after_tasks", "role") if k in a})
+    _audit_event(state, a, PENDING, actor, "audit de sécurité relancé")
+    a.update(required=True, status=PENDING, attempt=0, findings=[], after_tasks=None, run_dir=None, summary=None)

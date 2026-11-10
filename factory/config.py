@@ -65,6 +65,24 @@ class Phase:
     required_markers: tuple[str, ...] = ()   # `<!-- factory:<name> -->` the document must contain
 
 
+AUDIT_PROFILES = ("quick", "standard", "deep")
+
+
+@dataclass(frozen=True)
+class Audit:
+    """Final security audit: once everything is merged and the final checks pass, the `role` runs the
+    security-audit skill in full audit mode on the integration branch; a human then triages the result."""
+    enabled: bool = False
+    role: str = "security-auditor"
+    contract: str = "contracts/security-audit.md"
+    profile: str = "quick"
+    budget: int = 0                     # max agent invocations of the audit (0: the skill's own plan)
+    timeout_minutes: int = 240
+    inputs: tuple[str, ...] = ()        # tool commands run by the supervisor first (semgrep, gitleaks, ocr scan…)
+    inputs_env_allow: tuple[str, ...] = ()
+    validate: tuple[str, ...] = ()      # commands checking the report ({out}: report dir, {config}: frozen config dir)
+
+
 @dataclass(frozen=True)
 class Config:
     base_dir: Path
@@ -93,6 +111,7 @@ class Config:
     reviews: dict[str, tuple[str, ...]]   # task kind -> reviewer roles that must approve, in order
     skills_setup: dict[str, str]    # skill folder -> install command, run by `init` in the frozen copy
     pool: dict[str, int]
+    audit: Audit = Audit()
 
     def contract_text(self, rel: str) -> str:
         return (self.base_dir / rel).read_text(encoding="utf-8")
@@ -114,6 +133,8 @@ class Config:
 
     def referenced_files(self) -> list[str]:
         files = [self.core_contract] + [r.contract for r in self.roles.values()]
+        if self.audit.enabled:
+            files.append(self.audit.contract)
         return sorted(set(files))
 
     def referenced_dirs(self) -> list[str]:
@@ -140,6 +161,38 @@ def _safe_rel(path: str, what: str) -> str:
     p = PurePosixPath(path)
     _require(bool(path) and not p.is_absolute() and ".." not in p.parts, f"{what}: chemin relatif sans '..' attendu, reçu {path!r}")
     return path
+
+
+def _str_list(v: object, what: str) -> tuple[str, ...]:
+    _require(isinstance(v, list) and all(isinstance(x, str) and x.strip() for x in v), f"{what} doit être une liste de chaînes non vides")
+    return tuple(x.strip() for x in v)
+
+
+def _load_audit(raw: object, roles: dict[str, Role]) -> Audit:
+    if raw is None:
+        return Audit()
+    _require(isinstance(raw, dict), "[security_audit] doit être une table")
+    known = {"enabled", "role", "contract", "profile", "budget", "timeout_minutes", "inputs", "inputs_env_allow", "validate"}
+    unknown = sorted(set(raw) - known)
+    _require(not unknown, f"security_audit : clé(s) inconnue(s) : {', '.join(unknown)}")
+    a = Audit(
+        enabled=raw.get("enabled", True),
+        role=raw.get("role", Audit.role),
+        contract=_safe_rel(raw.get("contract", Audit.contract), "security_audit.contract"),
+        profile=raw.get("profile", Audit.profile),
+        budget=raw.get("budget", 0),
+        timeout_minutes=raw.get("timeout_minutes", Audit.timeout_minutes),
+        inputs=_str_list(raw.get("inputs", []), "security_audit.inputs"),
+        inputs_env_allow=_str_list(raw.get("inputs_env_allow", []), "security_audit.inputs_env_allow"),
+        validate=_str_list(raw.get("validate", []), "security_audit.validate"),
+    )
+    _require(isinstance(a.enabled, bool), "security_audit.enabled doit valoir true ou false")
+    _require(a.profile in AUDIT_PROFILES, f"security_audit.profile doit valoir {AUDIT_PROFILES}")
+    _require(isinstance(a.budget, int) and a.budget >= 0, "security_audit.budget doit être un entier >= 0")
+    _require(isinstance(a.timeout_minutes, int) and a.timeout_minutes >= 1, "security_audit.timeout_minutes doit être >= 1")
+    if a.enabled:
+        _require(a.role in roles, f"security_audit.role : rôle inconnu {a.role!r}")
+    return a
 
 
 def load(path: Path) -> Config:
@@ -259,6 +312,8 @@ def load(path: Path) -> Config:
         _require(name in roles, f"pool.{name} : rôle inconnu")
         _require(isinstance(n, int) and n >= 0, f"pool.{name} doit être un entier >= 0")
 
+    audit = _load_audit(data.get("security_audit"), roles)
+
     secret_env = f.get("secret_env", DEFAULT_SECRET_ENV)
     _require(isinstance(secret_env, list) and all(isinstance(x, str) and x for x in secret_env),
              "factory.secret_env doit être une liste de noms ou motifs de variables")
@@ -300,6 +355,7 @@ def load(path: Path) -> Config:
         reviews=reviews,
         skills_setup=skills_setup,
         pool=pool,
+        audit=audit,
     )
     _require(bool(cfg.integration_branch), "factory.integration_branch est vide")
     _require(isinstance(cfg.max_attempts, int) and cfg.max_attempts >= 1, "factory.max_attempts doit être >= 1")

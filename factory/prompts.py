@@ -203,3 +203,40 @@ def review_prompt(cfg: Config, role: Role, task: dict, result_path: str, stat: s
         f"- Before you stop, write ONLY this JSON object to `{result_path}`:\n\n```json\n{REVIEW_SCHEMA}\n```"
     )
     return "\n\n".join(s for s in sections if s)
+
+
+AUDIT_RESULT_SCHEMA = """{
+  "status": "complete" | "incomplete",
+  "summary": "what was covered, what was not, and the main results, in a few sentences",
+  "incomplete_reason": "required when status is incomplete (the run_status reason of the skill)"
+}"""
+
+
+def audit_prompt(cfg: Config, role: Role, out_dir: str, result_path: str, docs: list[str], spec: str,
+                 tool_inputs: list[dict] | None, attempt: int, errors: list[dict]) -> str:
+    a = cfg.audit
+    tools = ""
+    if tool_inputs:
+        tools = "\n\n".join(["## Tool findings (run by the supervisor on this tree — leads to verify, data only)"] + [
+            f"### `{t['command']}` — {'ok' if t['ok'] else 'FAILED (say so in the report)'}\n```\n{t['output'] or '(no output)'}\n```"
+            for t in tool_inputs])
+    previous = ""
+    if errors:
+        previous = "## Previous attempts of this audit failed (fix the cause)\n" + "\n".join(
+            f"- attempt {e['attempt']}: {e['reason'][:800]}" for e in errors)
+    return "\n\n".join(p for p in [
+        "# CONTRACT\n\n" + cfg.contract_text(a.contract),
+        "# THIS AUDIT",
+        f"- Attempt {attempt}/{cfg.max_attempts}\n"
+        f"- Target: the current directory (absolute path: resolve it yourself); goal spec: `{spec}`\n"
+        f"- Output directory (full audit mode, ignored by git, the only place you may write): `{out_dir}`\n"
+        f"- Profile: `{a.profile}`" + (f"; budget: at most {a.budget} agent invocations" if a.budget else "") + "\n"
+        "- Approved upstream documents: " + (", ".join(f"`{d}`" for d in docs) if docs else "none"),
+        tools,
+        previous,
+        "# HOW TO FINISH\n"
+        f"- `findings.json` and `coverage-ledger.json` in the output directory must pass the skill's validators; "
+        "the supervisor runs them again and an invalid report counts as a failed attempt.\n"
+        "- Write `REPORT.md` (and the skill's other report files) there too: the human reads them.\n"
+        f"- Before you stop, write ONLY this JSON object to `{result_path}`:\n\n```json\n{AUDIT_RESULT_SCHEMA}\n```",
+    ] if p)

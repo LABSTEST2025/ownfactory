@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import copy
 import os
+import shlex
+import shutil
 import re
 import signal
 import subprocess
@@ -19,7 +21,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from factory import config, envfile, errors, gitops, prompts, results, tasks
-from factory.layout import Layout
+from factory.layout import SCRATCH_DIRNAME, Layout
 from factory.state import Blackboard, file_lock
 
 
@@ -142,6 +144,8 @@ class Supervisor:
                 self.log(f"{tid} : bail expiré, tâche rendue")
         if self._run_final_checks():
             return True
+        if self.cfg.audit.enabled and self.role.name == self.cfg.audit.role and self._run_audit():
+            return True
         if self.role.kind == "reviewer":
             if self._finish_pending_merges():
                 return True
@@ -190,7 +194,8 @@ class Supervisor:
 
     # ---- agent execution --------------------------------------------------
 
-    def _run_agent(self, prompt: str, task: dict, wt: Path, result_path: Path) -> tuple[int, bool]:
+    def _run_agent(self, prompt: str, task: dict, wt: Path, result_path: Path,
+                   timeout_minutes: int | None = None) -> tuple[int, bool]:
         cmd = self.cfg.agent_command(self.role, self.lay.root)
         env = config.scrub_env(dict(os.environ), self.cfg.secret_env, self.cfg.env_allow.get(self.role.provider, ())) | {
             "FACTORY_ROLE": self.role.name,
@@ -214,7 +219,7 @@ class Supervisor:
             except FileNotFoundError as e:
                 raise ProviderUnavailable(f"CLI introuvable : {cmd[0]}") from e
             try:
-                proc.communicate(prompt, timeout=self.role.timeout_minutes * 60)
+                proc.communicate(prompt, timeout=(timeout_minutes or self.role.timeout_minutes) * 60)
                 return proc.returncode, False
             except subprocess.TimeoutExpired:
                 os.killpg(proc.pid, signal.SIGKILL)
@@ -390,18 +395,22 @@ class Supervisor:
     def _review_inputs(self, task: dict, wt: Path) -> list[dict]:
         """Run the role's input commands (e.g. a review tool such as ocr) on the task's worktree.
         Deterministic: they always run, whatever the agent would decide. A failure never blocks the review."""
+        return self._run_inputs(task, wt, self.role.inputs_for(task["kind"]), self.role.inputs_env_allow,
+                                self.role.timeout_minutes, "entrée de revue")
+
+    def _run_inputs(self, task: dict, wt: Path, commands, env_allow, timeout_minutes: int, label: str) -> list[dict]:
         results_ = []
-        env = config.scrub_env(dict(os.environ), self.cfg.secret_env, self.role.inputs_env_allow)
+        env = config.scrub_env(dict(os.environ), self.cfg.secret_env, env_allow)
         limit = max(4000, self.cfg.review_diff_limit // 2)
-        for i, raw in enumerate(self.role.inputs_for(task["kind"]), 1):
+        for i, raw in enumerate(commands, 1):
             cmd = raw.replace("{base}", self.cfg.integration_branch)
-            self.log(f"{task['id']} : entrée de revue `{cmd}`")
+            self.log(f"{task['id']} : {label} `{cmd}`")
             try:
                 p = subprocess.run(["bash", "-c", cmd], cwd=wt, env=env, capture_output=True, text=True,
-                                   timeout=self.role.timeout_minutes * 60)
+                                   timeout=timeout_minutes * 60)
                 ok, out, err = p.returncode == 0, p.stdout, p.stderr
             except subprocess.TimeoutExpired:
-                ok, out, err = False, "", f"timeout après {self.role.timeout_minutes} min"
+                ok, out, err = False, "", f"timeout après {timeout_minutes} min"
             self.lay.logs.mkdir(parents=True, exist_ok=True)
             (self.lay.logs / f"{task['id']}.{self.role.name}.a{task['attempt']}.input{i}.log").write_text(
                 f"$ {cmd}\n=== STDOUT ===\n{out}\n=== STDERR ===\n{err}", encoding="utf-8")
@@ -516,6 +525,110 @@ class Supervisor:
             self.log("checks finaux passés" if ok else
                      f"checks finaux en échec : {'tâche ' + created + ' créée' if created else 'abandon, voir `factory status`'}")
             return True
+
+    # ---- final security audit ---------------------------------------------
+
+    def _run_audit(self) -> bool:
+        """Full security audit of the integration branch, once everything is merged and green. The report is
+        retained in .factory/audit/run-N/ and its findings wait for a human (`factory proceed audit`)."""
+        a_cfg = self.cfg.audit
+        with self.bb.modify() as s:
+            claimed = tasks.claim_audit(s, self.agent_id, a_cfg.timeout_minutes + 15)
+            audit = copy.deepcopy(claimed) if claimed else None
+            spec = s["goal"]["spec"]
+            docs = [t["artifact"] for t in s["tasks"] if tasks.is_phase(t)]
+        if not audit:
+            return False
+        pseudo = {"id": tasks.AUDIT_ID, "kind": "security-audit", "attempt": audit["attempt"]}
+        self._task = pseudo
+        self.log(f"audit de sécurité : tentative {audit['attempt']} (profil {a_cfg.profile})")
+        wt = self.lay.integration_wt
+        try:
+            with file_lock(self.lay.merge_lock):     # nothing merges while the audit reads the tree
+                return self._audit_in(wt, pseudo, audit, spec, docs)
+        except Exception as e:  # noqa: BLE001 — hand the audit back (attempt spent), then the usual crash path
+            with self.bb.modify() as s:
+                if (s.get("audit") or {}).get("status") == tasks.RUNNING:
+                    tasks.hand_back_audit(s, self.agent_id, f"erreur interne de la factory : {e!r}", count=True,
+                                          max_attempts=self.cfg.max_attempts)
+            raise
+
+    def _audit_in(self, wt: Path, pseudo: dict, audit: dict, spec: str, docs: list[str]) -> bool:
+        a_cfg = self.cfg.audit
+        scratch = wt / SCRATCH_DIRNAME / "security-audit"
+        shutil.rmtree(scratch, ignore_errors=True)
+        scratch.mkdir(parents=True)
+        result_path = wt / results.RESULT_FILE
+        result_path.unlink(missing_ok=True)
+        tool_inputs = self._run_inputs(pseudo, wt, a_cfg.inputs, a_cfg.inputs_env_allow, a_cfg.timeout_minutes,
+                                       "outil d'audit")
+        prompt = prompts.audit_prompt(self.cfg, self.role, str(scratch), str(result_path), docs, spec, tool_inputs,
+                                      audit["attempt"], audit.get("errors") or [])
+        try:
+            _, timed_out = self._run_agent(prompt, pseudo, wt, result_path, a_cfg.timeout_minutes)
+        except ProviderUnavailable as e:
+            self._error("provider_unavailable", str(e))
+            with self.bb.modify() as s:
+                tasks.hand_back_audit(s, self.agent_id, str(e))
+            raise SystemExit(f"[{self.agent_id}] {e}") from e
+
+        error, parsed = None, None
+        try:
+            parsed = results.parse_audit(results.load(result_path))
+        except results.ResultError as e:
+            error = str(e)
+        result_path.unlink(missing_ok=True)
+        if error and not timed_out and rate_limit_message(self._agent_log):
+            line = rate_limit_message(self._agent_log)
+            self.rate_limited = True
+            self.log(f"audit : limite du fournisseur — {line}")
+            self._error("rate_limited", line)
+            with self.bb.modify() as s:
+                tasks.hand_back_audit(s, self.agent_id, f"limite du fournisseur : {line}")
+            gitops.discard_changes(wt)
+            shutil.rmtree(scratch, ignore_errors=True)
+            return True
+        if gitops.has_tracked_changes(wt):
+            error = "l'auditeur a modifié des fichiers suivis (modifications annulées, audit invalide)"
+        gitops.discard_changes(wt)
+        if timed_out:
+            error = f"timeout après {a_cfg.timeout_minutes} min"
+
+        run_dir = self.lay.dir / "audit" / f"run-{len(list((self.lay.dir / 'audit').glob('run-*'))) + 1}"
+        run_dir.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(scratch, run_dir, symlinks=True)    # retained as is; links are copied, never followed
+        shutil.rmtree(scratch, ignore_errors=True)
+        gitops.remove_untracked(wt)
+
+        findings: list[dict] = []
+        if not error:
+            error = self._validate_audit(run_dir)
+        if not error:
+            try:
+                findings = results.audit_findings(run_dir / "findings.json")
+            except results.ResultError as e:
+                error = str(e)
+        if error:
+            self.log(f"audit invalide — {error.splitlines()[0][:120]}")
+            self._error("timeout" if timed_out else "invalid_audit", f"{error}\n(rapport conservé : {run_dir})")
+            with self.bb.modify() as s:
+                tasks.hand_back_audit(s, self.agent_id, error, count=True, max_attempts=self.cfg.max_attempts)
+            return True
+        with self.bb.modify() as s:
+            tasks.record_audit(s, self.agent_id, self.role.name, str(run_dir.relative_to(self.lay.root)),
+                               parsed["summary"], parsed["complete"], findings)
+        self.log(f"audit terminé : {len(findings)} résultat(s), rapport {run_dir.relative_to(self.lay.root)}/REPORT.md")
+        return True
+
+    def _validate_audit(self, run_dir: Path) -> str | None:
+        if not (run_dir / "findings.json").is_file():
+            return "findings.json absent du dossier de sortie de l'audit"
+        for raw in self.cfg.audit.validate:
+            cmd = raw.replace("{out}", shlex.quote(str(run_dir))).replace("{config}", shlex.quote(str(self.cfg.base_dir)))
+            ok, out = run_shell(cmd, run_dir, timeout_s=600, env=config.scrub_env(dict(os.environ), self.cfg.secret_env))
+            if not ok:
+                return f"validation du rapport en échec `{cmd}` :\n" + "\n".join(out.strip().splitlines()[-20:])
+        return None
 
     def _finish_pending_merges(self) -> bool:
         pending = [t["id"] for t in self.bb.read()["tasks"] if t["status"] == tasks.APPROVED]

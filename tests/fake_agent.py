@@ -16,6 +16,9 @@ FAKE_RATE_LIMIT=<role> makes that role stop like a CLI that hit its provider lim
 FAKE_PLAN_REVIEWS=<role,…> makes the planner add those reviewers to task `a`.
 FAKE_REJECT_ROLE=<role> : only that reviewer role rejects, and only the first attempt.
 FAKE_MINOR=1 : approving reviewers add one minor finding (except on followup-N tasks).
+- security audit (FACTORY_TASK_KIND=security-audit): writes findings.json (high + needs_validation + rejected)
+  and REPORT.md in the output directory named in the prompt; FAKE_AUDIT_BAD=1 writes no findings.json,
+  FAKE_AUDIT_TAMPER=1 also edits a tracked file.
 FAKE_PROMPT_DIR=<dir> saves (with the argv and the environment variable names) each prompt as <dir>/<task-id>.<role>.txt.
 """
 
@@ -39,7 +42,23 @@ if os.environ.get("FAKE_PROMPT_DIR"):
 attempt = int(os.environ["FACTORY_ATTEMPT"])
 result = Path(os.environ["FACTORY_RESULT_FILE"])
 
-if artifact and role != "reviewer":
+if os.environ.get("FACTORY_TASK_KIND") == "security-audit":
+    out = Path(re.search(r"the only place you may write\): `([^`]+)`", prompt).group(1))
+    if os.environ.get("FAKE_AUDIT_TAMPER"):
+        with open("goal.md", "a") as fh:
+            fh.write("tampered\n")
+    if not os.environ.get("FAKE_AUDIT_BAD"):
+        (out / "findings.json").write_text(json.dumps([
+            {"verdict": "confirmed", "fingerprint": "f-high", "title": "path escape", "description": "reads outside root",
+             "severity": {"overall_severity": "high"}, "trace": [{"kind": "sink", "file": "a.py", "line": 3}],
+             "remediation": {"strategy": "open relative to a dir fd"}},
+            {"verdict": "needs_validation", "fingerprint": "f-nv", "title": "fifo blocks", "description": "open blocks",
+             "evidence": [{"file": "b.py", "line": 9, "description": "x"}], "validation_plan": {"local": "mkfifo"}},
+            {"verdict": "rejected", "fingerprint": "f-rej", "title": "not a bug", "description": "no boundary"},
+        ]))
+        (out / "REPORT.md").write_text("# Report\n")
+    data = {"status": "complete", "summary": "quick audit: 2 records"}
+elif artifact and role != "reviewer":
     if not os.environ.get("FAKE_NO_ARTIFACT"):
         Path(artifact).parent.mkdir(parents=True, exist_ok=True)
         markers = "" if os.environ.get("FAKE_NO_MARKERS") else "".join(

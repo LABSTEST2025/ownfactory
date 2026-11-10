@@ -206,6 +206,29 @@ contract = "contracts/security-auditor.md"
 skills = ["skills/security-audit"]
 timeout_minutes = 60
 
+# Audit de sécurité final : une fois tout mergé et les checks finaux au vert, le rôle `role` lance le
+# skill security-audit en mode « full audit » sur la branche d'intégration (lecture seule, sans exécuter
+# le code : pas de bac à sable). Le rapport est conservé dans .factory/audit/run-N/ ; ses résultats
+# rejoignent `factory findings`. L'humain les trie (followup / --dismiss), puis `factory proceed audit`.
+# `factory audit` relance un audit (après des corrections ou un échec).
+[security_audit]
+enabled = true
+role = "security-auditor"
+contract = "contracts/security-audit.md"
+profile = "quick"           # quick | standard | deep (voir le skill) ; standard et deep coûtent bien plus
+# budget = 30               # nombre maximal d'invocations d'agents de l'audit (défaut : plan du skill)
+timeout_minutes = 240
+# Outils lancés par le superviseur avant l'audit, sur l'arbre audité ; leur sortie est montrée à l'auditeur
+# comme pistes. Ils ne reçoivent que les secrets de inputs_env_allow. Ex. :
+# inputs = ["semgrep scan --config auto --json --quiet", "gitleaks dir . --report-format json --report-path /dev/stdout",
+#           "ocr scan --format json --audience agent"]
+# inputs_env_allow = ["OPENROUTER_API_KEY"]
+# Contrôle du rapport par le superviseur ({out} : dossier du rapport, {config} : config figée du run).
+validate = [
+  "node {config}/skills/security-audit/validate-findings.cjs {out}/findings.json",
+  "node {config}/skills/security-audit/validate-coverage-ledger.cjs {out}/coverage-ledger.json",
+]
+
 # Chaîne de revue par type de tâche (défaut : tous les reviewers du type, dans l'ordre). Le code n'est
 # relu que par `reviewer` ; le plan ajoute `security-auditor` aux tâches sensibles ("reviews").
 [reviews]

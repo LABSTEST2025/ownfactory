@@ -67,7 +67,8 @@ def init(root: Path, goal: str, config_path: Path | None = None, phases: list[st
 
     selected = [{"name": ph.name, "artifact": ph.artifact, "desc": ph.desc, "done_when": ph.done_when}
                 for ph in cfg.select_phases(phases)]
-    state = tasks.new_state(str(goal_rel), selected, final_checks=bool(cfg.final_checks.strip()))
+    state = tasks.new_state(str(goal_rel), selected, final_checks=bool(cfg.final_checks.strip()),
+                            audit=cfg.audit.enabled)
     state["tasks"].append(tasks.first_task(state))
     Blackboard(lay.state).create(state)
     return lay
@@ -78,7 +79,17 @@ def proceed(root: Path, task_id: str) -> list[str]:
     require_human()
     bb = Blackboard(Layout(root).state)
     with bb.modify() as s:
+        if task_id == tasks.AUDIT_ID:
+            tasks.accept_audit(s, "human")
+            return []
         return tasks.advance(s, tasks.get(s, task_id), "human")
+
+
+def audit(root: Path) -> None:
+    """Human: (re)run the final security audit on the next supervisor round of its role."""
+    require_human()
+    with Blackboard(Layout(root).state).modify() as s:
+        tasks.rerun_audit(s, "human")
 
 
 def revise(root: Path, task_id: str, note: str) -> None:
@@ -118,7 +129,7 @@ def findings_text(root: Path, verbose: bool = False, open_only: bool = False) ->
         return "Aucune remarque mineure."
     lines = []
     for f in found:
-        head = f"#{f['n']:<3} {f['task']:<16} {f['role']:<17} {f['file']}"
+        head = f"#{f['n']:<3} {f['task']:<16} {f['role']:<17} {f['severity']:<10} {f['file']}"
         status = (f"  → {f['followup']}" if f["followup"]
                   else f"  ✗ écartée : {f['dismissed']}" if f["dismissed"] is not None else "")
         if verbose:
@@ -230,9 +241,27 @@ def status_text(root: Path) -> str:
             out = "\n".join((final.get("output") or "").splitlines()[-15:])
             lines.append(f"\n✗ Checks finaux en échec après {final['fixes']} tâche(s) de correction :\n{out}\n"
                          "  corrigez dans .factory/worktrees/_integration (ou la config), puis `factory recheck`")
+    audit = s.get("audit") or {}
+    if audit.get("required") and tasks.all_merged(s):
+        st = audit.get("status")
+        if st == tasks.PENDING:
+            lines.append("\n… Audit de sécurité final en attente (lancé par le superviseur du rôle auditeur"
+                         + (" après les checks finaux)" if (s.get("final") or {}).get("required") else ")"))
+        elif st == tasks.RUNNING:
+            lines.append(f"\n… Audit de sécurité en cours ({audit.get('claimed_by')}, tentative {audit.get('attempt')})")
+        elif st == tasks.DONE:
+            n_open = len([f for f in tasks.minor_findings(s) if f["task"] == tasks.AUDIT_ID and tasks.is_open(f)])
+            lines.append(f"\n→ Audit de sécurité terminé{'' if audit.get('complete') else ' (PARTIEL)'} : "
+                         f"relisez {audit.get('run_dir')}/REPORT.md ({len(audit.get('findings') or [])} résultat(s), "
+                         f"{n_open} ouvert(s))\n  triez-les : `factory findings`, puis `factory followup N…` ou "
+                         "`factory findings --dismiss N… --note …`\n  enfin `factory proceed audit`")
+        elif st == tasks.FAILED:
+            last = (audit.get("errors") or [{}])[-1].get("reason", "?")
+            lines.append(f"\n✗ Audit de sécurité en échec après {audit.get('attempt')} tentative(s) : {last[:300]}\n"
+                         "  corrigez la cause (outil, config, timeout), puis `factory audit`")
     pending = [f for f in tasks.minor_findings(s) if tasks.is_open(f)]
     if pending:
-        lines.append(f"\n• {len(pending)} remarque(s) mineure(s) non bloquante(s) des revues : `factory findings`"
+        lines.append(f"\n• {len(pending)} remarque(s) ouverte(s) (revues, audit) : `factory findings`"
                      " (puis `factory followup N…` ou `factory findings --dismiss N…`)")
     n = len(errors.load_all(Layout(root).errors))
     if n:

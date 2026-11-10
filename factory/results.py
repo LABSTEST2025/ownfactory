@@ -71,3 +71,51 @@ def format_findings(review: dict) -> str:
         lines.append(f"- [{f.get('severity', 'major')}] {where} {f['issue'].strip()}"
                      + (f" -> attendu : {f['fix'].strip()}" if isinstance(f.get("fix"), str) and f["fix"].strip() else ""))
     return "\n".join(lines)
+
+
+def parse_audit(data: dict) -> dict:
+    status = data.get("status")
+    if status not in ("complete", "incomplete"):
+        raise ResultError("'status' doit valoir 'complete' ou 'incomplete'")
+    out = {"complete": status == "complete", "summary": _nonempty(data, "summary")}
+    if status == "incomplete":
+        out["summary"] += f" (incomplet : {_nonempty(data, 'incomplete_reason')})"
+    return out
+
+
+def _where(rec: dict) -> str:
+    for key in ("trace", "evidence"):
+        for item in rec.get(key) or []:
+            if isinstance(item, dict) and item.get("file"):
+                return f"{item['file']}:{item['line']}" if item.get("line") else str(item["file"])
+    return ""
+
+
+def audit_findings(path: Path) -> list[dict]:
+    """The audit's `findings.json` (security-audit skill schema) as factory findings: confirmed records with
+    their overall severity, needs_validation ones as such. Rejected candidates are left out."""
+    try:
+        records = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as e:
+        raise ResultError(f"{path.name} illisible : {e}") from e
+    if not isinstance(records, list) or not all(isinstance(r, dict) for r in records):
+        raise ResultError(f"{path.name} doit être une liste d'objets")
+    out = []
+    for r in records:
+        verdict = r.get("verdict")
+        if verdict == "confirmed":
+            severity = ((r.get("severity") or {}).get("overall_severity")) or "?"
+            fix = (r.get("remediation") or {}).get("strategy") or ""
+        elif verdict == "needs_validation":
+            severity = "à valider"
+            plan = r.get("validation_plan") or {}
+            fix = "; ".join(f"{k}: {v}" for k, v in plan.items()) if isinstance(plan, dict) else str(plan)
+        else:
+            continue
+        title = str(r.get("title") or "").strip()
+        desc = str(r.get("description") or "").strip()
+        issue = f"{title} — {desc}" if desc else title
+        out.append({"fingerprint": str(r.get("fingerprint") or ""), "verdict": verdict, "severity": severity,
+                    "file": _where(r), "issue": issue[:1500], "fix": str(fix)[:1500]})
+    order = {"critical": 0, "high": 1, "medium": 2, "low": 3, "informational": 4, "à valider": 5}
+    return sorted(out, key=lambda f: order.get(f["severity"], 6))

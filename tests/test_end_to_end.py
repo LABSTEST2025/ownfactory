@@ -40,6 +40,7 @@ class EndToEndTest(unittest.TestCase):
         text = text.replace('\nchecks = ""', '\nchecks = "ls *.txt && mkdir -p build && touch build/out"')
         text = text.replace('provider = "claude"', 'provider = "fake"')
         text += f'\n[providers.fake]\ncommand = ["{sys.executable}", "{FAKE}"]\nskills_flag = "--skill"\n'
+        text = text.replace("[security_audit]\nenabled = true", "[security_audit]\nenabled = false")   # see audit tests
         (cfg_dir / "factory.toml").write_text(text)
         self.cfg_path = cfg_dir / "factory.toml"
         self.quiet = mock.patch("builtins.print")
@@ -484,7 +485,7 @@ class EndToEndTest(unittest.TestCase):
                              [("P1", "reviewer"), ("P1-a", "reviewer"), ("P1-a", "security"),
                               ("P1-b", "reviewer"), ("P1-b", "security")])
             self.assertEqual([f["n"] for f in found], [1, 2, 3, 4, 5])
-            self.assertIn("5 remarque(s) mineure(s)", project.status_text(self.repo))
+            self.assertIn("5 remarque(s) ouverte(s)", project.status_text(self.repo))
             self.assertIn("security nit on P1-b", project.findings_text(self.repo))
 
             self.assertEqual(project.followup(self.repo, [3, 5], "keep it small"), "followup-1")
@@ -511,7 +512,7 @@ class EndToEndTest(unittest.TestCase):
                 project.dismiss(self.repo, [3], "x")
             self.assertIn("✗ écartée : duplicate of #4", project.findings_text(self.repo))
             self.assertNotIn("#1 ", project.findings_text(self.repo, open_only=True))
-            self.assertIn("1 remarque(s) mineure(s)", project.status_text(self.repo))      # only #4 left open
+            self.assertIn("1 remarque(s) ouverte(s)", project.status_text(self.repo))      # only #4 left open
             self.assertEqual(cli.main(["--root", str(self.repo), "findings", "--dismiss", "4"]), 2)   # no --note
             self.assertTrue(tasks.is_open(tasks.minor_findings(self.state())[3]))
             for _ in range(8):
@@ -520,6 +521,105 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(self.status("followup-1"), tasks.MERGED)
         self.assertTrue(tasks.goal_complete(self.state()))
         self.assertIn("so list them even when approving", (prompts / "P1-a.reviewer.txt").read_text())
+
+    # ---- final security audit -------------------------------------------------
+
+    def enable_audit(self, extra=""):
+        text = self.cfg_path.read_text().replace("[security_audit]\nenabled = false", "[security_audit]\nenabled = true")
+        text = text.replace('\nfinal_checks = ""', '\nfinal_checks = "ls *.txt"', 1)
+        text = re.sub(r"validate = \[[^\]]*\]", 'validate = ["test -s {out}/findings.json && test -f {out}/REPORT.md"]'
+                      + extra, text, count=1)
+        self.cfg_path.write_text(text)
+
+    def run_all(self, env=None, rounds=12):
+        sups = [self.sup(r) for r in ("coder", "reviewer", "security-auditor")]
+        with mock.patch.dict(os.environ, env or {}):
+            for _ in range(rounds):
+                if not any(sup.run_once() for sup in sups):
+                    return
+
+    def test_audit_runs_after_final_checks_and_waits_for_the_human(self):
+        self.enable_audit('\ninputs = ["echo tool-lead $OPENROUTER_API_KEY$GH_TOKEN"]\ninputs_env_allow = ["OPENROUTER_API_KEY"]')
+        prompts_dir = self.tmp / "prompts"
+        prompts_dir.mkdir()
+        env = {"FAKE_PROMPT_DIR": str(prompts_dir), "OPENROUTER_API_KEY": "sk-or", "GH_TOKEN": "ghp"}
+        self.start_code()
+        self.assertFalse(self.sup("security-auditor").run_once())         # nothing merged yet: no audit
+        self.run_all(env)
+        s = self.state()
+        self.assertEqual(s["final"]["status"], tasks.PASSED)
+        self.assertEqual(s["audit"]["status"], tasks.DONE)
+        self.assertFalse(tasks.goal_complete(s))                           # waits for the human
+        self.assertIn("factory proceed audit", project.status_text(self.repo))
+        run_dir = self.repo / s["audit"]["run_dir"]
+        self.assertTrue((run_dir / "REPORT.md").is_file())                 # report retained
+        integ = Layout(self.repo).integration_wt
+        self.assertFalse((integ / ".factory-scratch" / "security-audit").exists())
+        prompt = (prompts_dir / "audit.security-auditor.txt").read_text()
+        self.assertIn("full audit mode", prompt)
+        self.assertIn("Profile: `quick`", prompt)
+        self.assertIn("tool-lead sk-or", prompt)                            # tool ran with its secret only
+        self.assertNotIn("ghp", prompt)
+        found = [f for f in tasks.minor_findings(s) if f["task"] == tasks.AUDIT_ID]
+        self.assertEqual([(f["severity"], f["file"]) for f in found], [("high", "a.py:3"), ("à valider", "b.py:9")])
+
+        tid = project.followup(self.repo, [found[0]["n"]])
+        t = tasks.get(self.state(), tid)
+        self.assertIn("security-auditor", t["extra_reviews"])              # the auditor checks the fix
+        self.assertIn("(audit, security-auditor, high)", t["desc"])
+        project.dismiss(self.repo, [found[1]["n"]], "needs a sandbox, accepted")
+        project.proceed(self.repo, "audit")
+        self.assertFalse(tasks.goal_complete(self.state()))                # the follow-up is still to do
+        self.run_all(env)
+        s = self.state()
+        self.assertEqual(self.status(tid), tasks.MERGED)
+        self.assertEqual(s["audit"]["status"], tasks.ACCEPTED)             # not audited again on its own
+        self.assertTrue(tasks.goal_complete(s))
+        self.assertEqual([f["n"] for f in tasks.minor_findings(s) if f["task"] == tasks.AUDIT_ID],
+                         [f["n"] for f in found])                           # numbers unchanged
+
+        project.audit(self.repo)                                           # human asks for a new audit
+        self.run_all(env)
+        s = self.state()
+        self.assertEqual(s["audit"]["status"], tasks.DONE)
+        labels = [f["task"] for f in tasks.minor_findings(s) if f["task"].startswith("audit")]
+        self.assertEqual(labels, ["audit", "audit", "audit-2", "audit-2"])
+        self.assertTrue((self.repo / ".factory" / "audit" / "run-2").is_dir())
+
+    def test_invalid_audit_is_retried_then_fails_and_can_be_rerun(self):
+        self.enable_audit()
+        self.start_code()
+        self.run_all({"FAKE_AUDIT_BAD": "1"}, rounds=20)
+        s = self.state()
+        self.assertEqual(s["audit"]["status"], tasks.FAILED)
+        self.assertEqual(len(self.errors(kind="invalid_audit")), 3)
+        self.assertIn("Audit de sécurité en échec", project.status_text(self.repo))
+        project.audit(self.repo)
+        self.run_all()
+        self.assertEqual(self.state()["audit"]["status"], tasks.DONE)
+
+    def test_auditor_changing_tracked_files_voids_the_audit(self):
+        self.enable_audit()
+        self.start_code()
+        self.run_all({"FAKE_AUDIT_TAMPER": "1"}, rounds=8)
+        s = self.state()
+        self.assertNotEqual(s["audit"]["status"], tasks.DONE)
+        self.assertIn("modifié des fichiers suivis", self.errors(kind="invalid_audit")[0]["message"])
+        integ = Layout(self.repo).integration_wt
+        self.assertNotIn("tampered", (integ / "goal.md").read_text())
+
+    def test_audit_hit_by_the_provider_limit_costs_no_attempt(self):
+        self.enable_audit()
+        self.start_code()
+        self.run_all()
+        with Blackboard(Layout(self.repo).state).modify() as s:          # back to a pending audit
+            s["audit"]["status"] = tasks.PENDING
+        with mock.patch.dict(os.environ, {"FAKE_RATE_LIMIT": "security-auditor"}):
+            sup = self.sup("security-auditor")
+            self.assertTrue(sup.run_once())
+            self.assertTrue(sup.rate_limited)
+        a = self.state()["audit"]
+        self.assertEqual((a["status"], a["attempt"]), (tasks.PENDING, 1))
 
     def add_security_reviewer(self, chain='["reviewer", "security"]'):
         text = self.cfg_path.read_text().replace('[reviews]\ncode = ["reviewer"]', f'[reviews]\ncode = {chain}')
