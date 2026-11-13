@@ -96,7 +96,11 @@ class SkillsConfigTest(unittest.TestCase):
     def test_default_skills(self):
         cfg = config.load(self.path)
         self.assertEqual(cfg.roles["ux-designer"].skills, ("skills/ux-mockups", "skills/frontend-design"))
-        self.assertEqual(cfg.roles["coder"].skills, ("skills/frontend-design",))
+        self.assertEqual(cfg.roles["coder"].skills, ("skills/frontend-design", "skills/a-philosophy-of-software-design",
+                                                     "skills/refactoring", "skills/working-effectively-with-legacy-code",
+                                                     "skills/release-it"))
+        self.assertIn("skills/clean-architecture", cfg.roles["architect"].skills)
+        self.assertIn("skills/clean-architecture", cfg.roles["reviewer"].skills)
         self.assertEqual(cfg.roles["planner"].skills, ())
         self.assertIn("--plugin-dir", cfg.agent_command(cfg.roles["ux-designer"]))
 

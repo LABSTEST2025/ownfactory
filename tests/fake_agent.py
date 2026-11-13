@@ -29,6 +29,10 @@ import sys
 from pathlib import Path
 
 prompt = sys.stdin.read()
+# CLIs like opencode take their working directory from $PWD: it must be the task worktree.
+if os.path.realpath(os.environ.get("PWD", "")) != os.path.realpath(os.getcwd()):
+    print(f"PWD {os.environ.get('PWD')!r} is not the working directory {os.getcwd()!r}")
+    sys.exit(3)
 if os.environ.get("FAKE_RATE_LIMIT") == os.environ.get("FACTORY_ROLE"):
     print("You've hit your 5-hour limit · resets 2:30pm (UTC)")
     sys.exit(1)

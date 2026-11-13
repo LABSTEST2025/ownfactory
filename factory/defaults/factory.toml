@@ -172,6 +172,8 @@ kind = "doer"
 works_on = ["architecture"]
 provider = "claude"
 contract = "contracts/architect.md"
+# Règles inspirées de livres (ciembor/agent-rules-books @893a88a, MIT) ; chargées à la demande.
+skills = ["skills/clean-architecture", "skills/domain-driven-design-distilled", "skills/release-it", "skills/designing-data-intensive-applications"]
 timeout_minutes = 60
 
 [roles.planner]
@@ -186,7 +188,9 @@ kind = "doer"
 works_on = ["code"]
 provider = "claude"
 contract = "contracts/coder.md"
-skills = ["skills/frontend-design"]   # n'est lu que pour les tâches qui construisent une interface
+# frontend-design n'est lu que pour les tâches qui construisent une interface ; les autres viennent de
+# ciembor/agent-rules-books (Ousterhout plutôt que Clean Code : les deux se contredisent).
+skills = ["skills/frontend-design", "skills/a-philosophy-of-software-design", "skills/refactoring", "skills/working-effectively-with-legacy-code", "skills/release-it"]
 timeout_minutes = 90
 
 [roles.reviewer]
@@ -195,6 +199,8 @@ works_on = ["analysis", "prd", "ux", "architecture", "plan", "code"]
 provider = "claude"          # mettre "codex" pour un relecteur d'un autre fournisseur que le doer
 contract = "contracts/reviewer.md"
 timeout_minutes = 45
+# Mêmes règles que le coder (sinon rejets sur des critères qu'il ignore) + la règle de dépendance.
+skills = ["skills/a-philosophy-of-software-design", "skills/refactoring", "skills/working-effectively-with-legacy-code", "skills/release-it", "skills/clean-architecture"]
 # Outils de revue lancés par le superviseur AVANT la revue, par type de tâche ; leur sortie est
 # montrée au reviewer, qui confirme ou écarte chaque remarque ({base} = branche d'intégration).
 # Ils ne reçoivent que les secrets listés dans inputs_env_allow. Ex. avec Open Code Review :

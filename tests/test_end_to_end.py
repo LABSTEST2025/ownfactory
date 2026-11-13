@@ -889,8 +889,8 @@ class EndToEndTest(unittest.TestCase):
         skill = self.cfg_path.parent / "skills" / "anim"
         skill.mkdir(parents=True)
         (skill / "SKILL.md").write_text("---\nname: anim\ndescription: d\n---\n")
-        base = self.cfg_path.read_text().replace('skills = ["skills/frontend-design"]   #',
-                                                 'skills = ["skills/anim"]   #')
+        base = self.cfg_path.read_text().replace('skills = ["skills/frontend-design", ',
+                                                 'skills = ["skills/anim", ', 1)
         self.cfg_path.write_text(base + '\n[skills_setup]\n"skills/anim" = "echo boom >&2; exit 1"\n')
         with self.assertRaises(project.ProjectError) as cm:
             project.init(self.repo, "goal.md", self.cfg_path, phases=[])

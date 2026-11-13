@@ -158,6 +158,11 @@ class RateLimitTest(unittest.TestCase):
             log.write_text("=== PROMPT ===\nhandle HTTP 429 rate limit\n=== OUTPUT ===\nTraceback: KeyError\n")
             self.assertIsNone(rate_limit_message(log))      # the prompt talking about limits does not count
             self.assertIsNone(rate_limit_message(Path(d) / "missing.log"))
+            # OpenRouter (via opencode) out of credits
+            msg = ("Error: This request requires more credits, or fewer max_tokens. You requested up to 128000 "
+                   "tokens, but can only afford 123370.")
+            log.write_text(f"=== PROMPT ===\nx\n=== OUTPUT ===\n> build · anthropic/claude-opus-5.5\n{msg}\n")
+            self.assertEqual(rate_limit_message(log), msg)
 
 
 class FinalChecksTest(unittest.TestCase):

@@ -31,7 +31,8 @@ class ProviderUnavailable(Exception):
 
 # Last lines of an agent CLI that stopped because of its provider, not because of the task.
 RATE_LIMIT = re.compile(r"hit your .{0,40}limit|usage limit|rate.?limit|too many requests|\b429\b|overloaded|"
-                        r"quota (exceeded|reached)|insufficient.{0,20}(credit|quota)", re.I)
+                        r"quota (exceeded|reached)|insufficient.{0,20}(credit|quota)|"
+                        r"requires more credits|can only afford|add more credits|\b402\b", re.I)
 
 
 def rate_limit_message(log_path: Path | None, tail: int = 8) -> str | None:
@@ -198,6 +199,9 @@ class Supervisor:
                    timeout_minutes: int | None = None) -> tuple[int, bool]:
         cmd = self.cfg.agent_command(self.role, self.lay.root)
         env = config.scrub_env(dict(os.environ), self.cfg.secret_env, self.cfg.env_allow.get(self.role.provider, ())) | {
+            # Some CLIs (opencode) take their working directory from $PWD, not from the process cwd:
+            # an inherited PWD (the project root) would make the agent work outside its worktree.
+            "PWD": str(wt),
             "FACTORY_ROLE": self.role.name,
             "FACTORY_AGENT_ID": self.agent_id,
             "FACTORY_TASK_ID": task["id"],
