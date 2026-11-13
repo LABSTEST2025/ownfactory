@@ -15,5 +15,5 @@
   "workaround": null,
   "proposed_fix": "Retirer les séquences ANSI (re.sub(r'\\x1b\\[[0-9;]*m', '', …)) ; regrouper par (kind, task, message) avec compteur et première/dernière occurrence ; marquer les rate_limited comme résolus quand la tâche repart, et ne pas les compter dans l'avertissement de `status`.",
   "fixed_in": "software-factory 58da8d2",
-  "fix_note": "Codes ANSI retirés (errors.record et rate_limit_message) ; `factory errors` regroupe les répétitions consécutives (×N jusqu'à …, -v pour le détail). Reste ouvert : FE-015 (avertissement de status)."
+  "fix_note": "Codes ANSI retirés (errors.record et rate_limit_message) ; `factory errors` regroupe les répétitions consécutives (×N jusqu'à …, -v pour le détail)."
 }
