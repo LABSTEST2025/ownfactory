@@ -1,0 +1,18 @@
+{
+  "id": "FE-014",
+  "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13",
+  "status": "fixed",
+  "severity": "medium",
+  "component": "factory/cli.py (cmd_up), factory/supervisor.py (log)",
+  "observed_at": "2026-11-13T14:23Z",
+  "title": "`factory up | tee .factory/up.log` : up.log vide après 5 h 30 de run",
+  "symptom": "up.log fait 0 octet ; même la ligne « N superviseurs lancés » n'y est pas.",
+  "root_cause": "Sortie standard vers un tube : Python bufferise print dans `factory up` et dans les superviseurs, rien n'est écrit avant des Ko de messages.",
+  "evidence": [
+    "/home/hermes/coding/resumeBuilder/.factory/up.log (0 octet à 14:23, run lancé à 08:58)"
+  ],
+  "impact": "Aucune trace des décisions des superviseurs (pauses, revues, merges) pendant le run.",
+  "workaround": null,
+  "proposed_fix": "PYTHONUNBUFFERED=1 pour les superviseurs lancés par up, flush du print de up, lignes de log horodatées.",
+  "fixed_in": "software-factory 58da8d2"
+}

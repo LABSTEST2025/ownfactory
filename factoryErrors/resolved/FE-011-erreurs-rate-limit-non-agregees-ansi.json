@@ -1,0 +1,19 @@
+{
+  "id": "FE-011",
+  "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13",
+  "status": "fixed",
+  "severity": "low",
+  "component": "factory/errors.py, factory/cli.py (errors, status)",
+  "observed_at": "2026-11-13T13:21Z",
+  "title": "Les incidents répétés ne sont pas regroupés et les messages contiennent des codes ANSI",
+  "symptom": "`factory errors` liste 14 lignes identiques ; message = « \\u001b[91m\\u001b[1mError: \\u001b[0mYou've hit… ».",
+  "root_cause": "Un fichier par occurrence, message copié brut depuis la sortie colorée de la CLI.",
+  "evidence": [
+    "/home/hermes/coding/resumeBuilder/.factory/errors/20261113T100542-341697181-architecture-rate_limited.json"
+  ],
+  "impact": "Lisibilité ; `factory status` affiche un avertissement alors que tout s'est rétabli.",
+  "workaround": null,
+  "proposed_fix": "Retirer les séquences ANSI (re.sub(r'\\x1b\\[[0-9;]*m', '', …)) ; regrouper par (kind, task, message) avec compteur et première/dernière occurrence ; marquer les rate_limited comme résolus quand la tâche repart, et ne pas les compter dans l'avertissement de `status`.",
+  "fixed_in": "software-factory 58da8d2",
+  "fix_note": "Codes ANSI retirés (errors.record et rate_limit_message) ; `factory errors` regroupe les répétitions consécutives (×N jusqu'à …, -v pour le détail). Reste ouvert : FE-015 (avertissement de status)."
+}

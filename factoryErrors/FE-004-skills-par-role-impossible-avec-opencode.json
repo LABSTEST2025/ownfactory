@@ -1,0 +1,18 @@
+{
+  "id": "FE-004",
+  "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13",
+  "status": "workaround",
+  "severity": "medium",
+  "component": "factory/config.py (skills_flag, agent_command)",
+  "observed_at": "2026-11-13T08:50Z",
+  "title": "Les skills par rôle ne fonctionnent qu'avec une CLI qui a une option du type --plugin-dir",
+  "symptom": "`factory validate` refuse `skills = [...]` sur un rôle dont le provider n'a pas de skills_flag ; `opencode run` n'a pas d'option pour charger un dossier de skill.",
+  "root_cause": "Le seul mécanisme prévu est d'ajouter `<skills_flag> <dossier>` par skill à la ligne de commande.",
+  "evidence": [
+    "opencode run --help : aucune option de ce type ; la V2 n'a pas non plus de variable d'environnement de config inline"
+  ],
+  "impact": "Il a fallu retirer les skills des rôles, les commiter dans .opencode/skills du projet et créer un agent opencode par rôle (permissions `skill`) + un provider par rôle (--agent factory-<rôle>). La répartition est dupliquée entre factory.toml (commentaire) et opencode.json, sans validation croisée.",
+  "workaround": "opencode.json : agents factory-<rôle> avec deny skill * puis allow des skills du rôle ; providers opencode-<rôle> dans .factory-config/factory.toml.",
+  "proposed_fix": "Ajouter un mode de skills par provider, ex. `skills_mode = \"opencode-agent\"` : `factory init` génère les agents opencode (permissions skill) et copie les skills dans un dossier de skills, à partir de `roles.*.skills` qui reste la source unique. Alternative générique : injecter dans le prompt le chemin des SKILL.md du rôle.",
+  "fixed_in": null
+}

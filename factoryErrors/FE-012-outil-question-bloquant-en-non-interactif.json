@@ -1,0 +1,18 @@
+{
+  "id": "FE-012",
+  "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13",
+  "status": "workaround",
+  "severity": "low",
+  "component": "contrats / providers opencode",
+  "observed_at": "2026-11-13T14:00Z",
+  "title": "Un agent opencode peut appeler l'outil `question` alors que personne ne peut répondre",
+  "symptom": "L'agent `build` d'opencode autorise `question` ; en `opencode run` lancé par le superviseur, un appel attendrait jusqu'au timeout du rôle.",
+  "root_cause": "Rien dans la factory ne désactive les outils interactifs des CLI.",
+  "evidence": [
+    "Doc opencode V2 : build « Allows questions »"
+  ],
+  "impact": "Tâche figée jusqu'au timeout (45 à 90 min) puis tentative perdue.",
+  "workaround": "Agents factory-<rôle> dans opencode.json avec deny question *.",
+  "proposed_fix": "À intégrer au mode opencode de FE-004 ; documenter dans le README les réglages non interactifs requis par provider.",
+  "fixed_in": null
+}

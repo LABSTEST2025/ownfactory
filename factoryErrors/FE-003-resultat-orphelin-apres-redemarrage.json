@@ -1,0 +1,19 @@
+{
+  "id": "FE-003",
+  "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13",
+  "status": "open",
+  "severity": "high",
+  "component": "factory/supervisor.py, factory/cli.py (cmd_up)",
+  "observed_at": "2026-11-13T10:00Z",
+  "title": "Arrêter `factory up` laisse l'agent tourner et son résultat n'est jamais traité",
+  "symptom": "Après `tmux kill-session` pendant la phase architecture, l'agent opencode a fini et écrit .factory-result.json (09:39), mais la tâche est restée IN_PROGRESS sans aucun processus jusqu'à l'expiration du bail (120 min), après quoi le travail aurait été refait.",
+  "root_cause": "Les agents sont lancés avec start_new_session=True et ne sont tués (killpg) qu'en cas de timeout : ni `factory up` ni le superviseur ne gèrent SIGTERM/SIGHUP/SIGINT pour arrêter leurs agents. Au redémarrage, un superviseur du même id ne reprend pas les tâches IN_PROGRESS qu'il détenait et n'examine pas un résultat déjà écrit.",
+  "evidence": [
+    "/home/hermes/coding/resumeBuilder/.factory/logs/architecture.architect.a1.20261113T092511.log (fini à 09:40, superviseur tué à 09:31)",
+    "Même phénomène au premier arrêt : `claude -p` (pid 789347) toujours vivant après Ctrl-C, tué à la main"
+  ],
+  "impact": "Travail d'agent perdu ou fait deux fois (coût, quota), tâche bloquée jusqu'à 2 h ; agents fantômes qui continuent d'écrire dans un worktree.",
+  "workaround": "Rejouer à la main la fin de Supervisor._work avec le .factory-result.json existant (fait pour architecture le 2026-11-13 à 10:01). Ne redémarrer `factory up` que quand `pgrep -af 'opencode run'` est vide.",
+  "proposed_fix": "1) Gestionnaire de signaux dans le superviseur et dans `factory up` : killpg du groupe de l'agent, puis rendre la tâche (IN_PROGRESS → TODO, sans perdre d'essai). 2) Au démarrage, un superviseur reprend les tâches IN_PROGRESS/REVIEWING à son id : s'il existe un .factory-result.json valide, le traiter ; sinon rendre la tâche. 3) Option `factory stop` qui fait un arrêt propre.",
+  "fixed_in": null
+}

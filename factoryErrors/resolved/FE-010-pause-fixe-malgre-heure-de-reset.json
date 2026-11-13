@@ -1,0 +1,20 @@
+{
+  "id": "FE-010",
+  "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13",
+  "status": "fixed",
+  "severity": "low",
+  "component": "factory/supervisor.py (rate_limited, rate_limit_pause_minutes)",
+  "observed_at": "2026-11-13T10:05Z",
+  "title": "Limite d'abonnement : 14 relances inutiles alors que l'heure de reprise était connue",
+  "symptom": "De 10:05 à 13:21, une relance toutes les 15 min, chacune échouant aussitôt et créant une erreur et un log.",
+  "root_cause": "Pause fixe (rate_limit_pause_minutes) ; le message contient pourtant « Resets at 2026-11-13T13:30:00.000Z ».",
+  "evidence": [
+    "/home/hermes/coding/resumeBuilder/.factory/errors/2026111*-architecture-rate_limited.json (14 fichiers)",
+    "15 logs architecture.architect.a2.*"
+  ],
+  "impact": "Bruit dans `factory errors` et `factory status` (« 14 erreurs ») qui masque les vrais incidents ; appels inutiles au fournisseur.",
+  "workaround": null,
+  "proposed_fix": "Extraire l'heure de reprise (« Resets at <ISO> », « resets 1:30pm (UTC) ») et dormir jusque-là (+ marge) ; sinon pause exponentielle plafonnée. Tous les superviseurs du même provider partagent la pause.",
+  "fixed_in": "software-factory 58da8d2",
+  "fix_note": "Pause écrite dans l'état (provider_pauses) jusqu'à la reprise annoncée + 1 min, plafonnée à 12 h, sinon rate_limit_pause_minutes ; partagée par tous les superviseurs du provider, une erreur par incident, affichée par `factory status`. Pas de pause exponentielle : la reprise annoncée suffit pour claude. Vérifié par tests (faux agent) ; pas encore observé sur une vraie limite."
+}

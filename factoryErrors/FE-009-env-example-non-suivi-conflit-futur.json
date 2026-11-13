@@ -1,0 +1,19 @@
+{
+  "id": "FE-009",
+  "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13",
+  "status": "mitigated",
+  "severity": "low",
+  "component": "factory/project.py (init)",
+  "observed_at": "2026-11-13T08:45Z",
+  "title": "`factory init` crée un .env.example non suivi à la racine du checkout principal",
+  "symptom": "`.env.example` (gabarit de la factory) apparaît en `??` dans master ; le projet doit aussi livrer son propre .env.example (exigé par GOAL.md) sur la branche d'intégration.",
+  "root_cause": "init copie defaults/env.example si absent, sans le commiter ni l'ignorer.",
+  "evidence": [
+    "/home/hermes/coding/resumeBuilder/.env.example (non suivi)"
+  ],
+  "impact": "Le merge final de factory/integration dans master échouera (« untracked working tree file would be overwritten ») ou le gabarit factory masquera celui du projet.",
+  "workaround": "Supprimer ou renommer le .env.example de la racine avant de merger l'intégration dans master.",
+  "proposed_fix": "Ne créer le gabarit que si le projet n'en a pas sur la branche d'intégration, ou l'écrire sous un autre nom (.env.factory.example), ou le commiter sur l'intégration.",
+  "fixed_in": null,
+  "note": "Dans resumeBuilder, le gabarit a été commité par inadvertance (`git add -A`, commit 06aec41 sur master) : il est donc suivi sur factory/integration et la tâche P1-scaffold-tooling le remplace par celui du projet (FR29). Le problème reste entier pour un projet où le gabarit n'est pas commité."
+}

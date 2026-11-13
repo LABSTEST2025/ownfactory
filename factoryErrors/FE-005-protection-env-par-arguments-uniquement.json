@@ -1,0 +1,18 @@
+{
+  "id": "FE-005",
+  "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13",
+  "status": "workaround",
+  "severity": "medium",
+  "component": "factory/config.py (deny_read_args), factory/envfile.py",
+  "observed_at": "2026-11-13T08:50Z",
+  "title": "Le refus de lire .env n'est prévu que par arguments de CLI",
+  "symptom": "deny_read_args n'a pas d'équivalent pour opencode, dont les permissions passent par opencode.json.",
+  "root_cause": "Mécanisme pensé pour `claude --disallowedTools Read(...)`.",
+  "evidence": [
+    "Test : sans opencode.json, `opencode run --auto` approuve automatiquement la lecture de .env (règle par défaut `ask`)."
+  ],
+  "impact": "Sans config manuelle, un agent opencode lit les secrets du projet ; la protection dépend d'un fichier du projet que la factory ne connaît pas.",
+  "workaround": "opencode.json commité à la racine (deny read *.env, *.env.*, deny edit *.env) et ajouté à `protected` avec .opencode/**.",
+  "proposed_fix": "Générer/valider ces règles à `factory init` pour les providers opencode (même mécanisme que FE-004), et vérifier au démarrage du superviseur qu'elles sont présentes dans le worktree.",
+  "fixed_in": null
+}

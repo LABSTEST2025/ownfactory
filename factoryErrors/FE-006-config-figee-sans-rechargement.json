@@ -1,0 +1,18 @@
+{
+  "id": "FE-006",
+  "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13",
+  "status": "open",
+  "severity": "medium",
+  "component": "factory/project.py (init/freeze), factory/supervisor.py (__init__)",
+  "observed_at": "2026-11-13T14:00Z",
+  "title": "Changer de provider/modèle en cours de run impose de modifier .factory/config.toml à la main et de redémarrer",
+  "symptom": "Pour passer aux agents par rôle, il a fallu écraser la config figée et redémarrer les superviseurs ; le premier changement de provider (claude → opencode) a même imposé `clean --force` et un nouvel init (phases analysis/prd refaites).",
+  "root_cause": "La config est figée à l'init et chargée une seule fois au démarrage du superviseur ; aucune commande pour la mettre à jour.",
+  "evidence": [
+    "/home/hermes/coding/resumeBuilder/.factory-runs/20261113-085053 et 20261113-085821 (runs abandonnés pour changer de provider)"
+  ],
+  "impact": "Travail refait (analysis, prd), manipulations manuelles risquées (redémarrage pendant une tâche → FE-003).",
+  "workaround": "cp .factory-config/factory.toml .factory/config.toml, puis redémarrer les superviseurs quand aucun agent ne tourne.",
+  "proposed_fix": "Commande `factory reconfigure --config <fichier>` : valide, refige (contrats, skills), journalise le changement ; les superviseurs relisent la config entre deux tâches (mtime) plutôt qu'au seul démarrage. Restreindre aux champs sans risque (providers, timeouts, pool, prompts).",
+  "fixed_in": null
+}

@@ -1,0 +1,18 @@
+{
+  "id": "FE-008",
+  "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13",
+  "status": "open",
+  "severity": "low",
+  "component": "factory/project.py (clean)",
+  "observed_at": "2026-11-13T08:58Z",
+  "title": "Repartir de zéro impose de supprimer factory/integration à la main",
+  "symptom": "`factory clean --force` laisse la branche d'intégration ; `--integration` refuse si elle n'est pas mergée ; `factory init` suivant réutilise alors l'ancienne branche (avec les documents de l'ancien run).",
+  "root_cause": "--integration n'agit que sur une branche déjà mergée.",
+  "evidence": [
+    "git branch -D factory/integration exécuté deux fois le 2026-11-13"
+  ],
+  "impact": "Risque de réutiliser silencieusement l'intégration d'un run abandonné.",
+  "workaround": "git branch -D factory/integration après clean --force.",
+  "proposed_fix": "`factory clean --force --discard-integration` (archive la ref dans .factory-runs/<date>/integration.ref), et `init` avertit si la branche existe déjà.",
+  "fixed_in": null
+}

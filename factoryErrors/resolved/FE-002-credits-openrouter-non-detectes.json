@@ -1,0 +1,18 @@
+{
+  "id": "FE-002",
+  "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13",
+  "status": "fixed",
+  "severity": "high",
+  "component": "factory/supervisor.py (RATE_LIMIT)",
+  "observed_at": "2026-11-13T08:54Z",
+  "title": "Crédits OpenRouter épuisés traités comme un échec de l'agent",
+  "symptom": "opencode sort en code 1 avec « This request requires more credits, or fewer max_tokens… can only afford N » ; ce message n'était pas reconnu comme limite du fournisseur.",
+  "root_cause": "L'expression RATE_LIMIT ne couvrait que les formulations de claude/codex (limit, 429, quota, insufficient credit).",
+  "evidence": [
+    "Message réel d'OpenRouter via opencode, voir tests/test_tasks.py"
+  ],
+  "impact": "Chaque appel aurait consommé une tentative : tâche BLOCKED après max_attempts sans rien avoir fait.",
+  "workaround": null,
+  "proposed_fix": "Ajouter « requires more credits | can only afford | add more credits | 402 » à RATE_LIMIT, avec test.",
+  "fixed_in": "software-factory 7f2d46d"
+}

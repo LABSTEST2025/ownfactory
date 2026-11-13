@@ -1,0 +1,18 @@
+{
+  "id": "FE-007",
+  "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13",
+  "status": "open",
+  "severity": "medium",
+  "component": "factory/gitops.py, factory/cli.py",
+  "observed_at": "2026-11-13T14:00Z",
+  "title": "Aucun moyen de faire arriver un commit de master sur la branche d'intégration",
+  "symptom": "Les skills et opencode.json ajoutés sur master n'étaient pas vus par les worktrees, qui partent de factory/integration.",
+  "root_cause": "La branche d'intégration est créée depuis HEAD à l'init ; ensuite seule la factory y merge.",
+  "evidence": [
+    "Merges manuels 2611286 et 134b7ac dans .factory/worktrees/_integration sous `flock .factory/merge.lock`"
+  ],
+  "impact": "Manipulation git manuelle dans un worktree interne, en devant connaître le verrou de merge.",
+  "workaround": "flock .factory/merge.lock git -C .factory/worktrees/_integration merge --no-ff master",
+  "proposed_fix": "Commande `factory sync-base [<ref>]` : merge sous verrou, relance integration_checks, refuse si conflit.",
+  "fixed_in": null
+}
