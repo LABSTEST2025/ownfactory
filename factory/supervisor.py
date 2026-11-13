@@ -91,8 +91,10 @@ def pause_end(line: str, now: datetime, default_minutes: int) -> datetime:
 
 def run_shell(command: str, cwd: Path, timeout_s: int = 1800, env: dict[str, str] | None = None) -> tuple[bool, str]:
     try:
+        # stdin=DEVNULL: an interactive prompt (e.g. `npx` asking to install a missing package) must fail
+        # at once, not wait on the supervisor's terminal until the timeout.
         p = subprocess.run(["bash", "-c", command], cwd=cwd, capture_output=True, text=True, timeout=timeout_s,
-                           env=env)
+                           env=env, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         return False, f"timeout après {timeout_s}s : {command}"
     out = (p.stdout + p.stderr).strip().splitlines()
@@ -116,10 +118,24 @@ class Supervisor:
         self.crashed = False
         self.rate_limited = False
         self._announced_pause: datetime | None = None
+        self._integration_env_pause: float = 0.0   # monotonic time until which merges wait (broken environment)
 
     def _shell(self, command: str, cwd: Path) -> tuple[bool, str]:
         """Project commands (checks, format, post_worktree) run agent-written code: no secrets for them."""
         return run_shell(command, cwd, env=config.scrub_env(dict(os.environ), self.cfg.secret_env))
+
+    def _prepare_integration(self) -> bool:
+        """Run post_worktree in the integration worktree before checking it: it was never prepared like
+        a task worktree, and every merge may change the dependencies (lockfiles). False when it fails:
+        an environment problem, not the task's fault."""
+        if not self.cfg.post_worktree:
+            return True
+        ok, out = self._shell(self.cfg.post_worktree, self.lay.integration_wt)
+        if not ok:
+            self._error("environment", f"post_worktree a échoué dans l'intégration :\n{out}")
+            self.log("post_worktree en échec dans l'intégration : merges et checks finaux en pause 15 min")
+            self._integration_env_pause = time.monotonic() + 15 * 60
+        return ok
 
     def log(self, msg: str) -> None:
         self._log(f"{time.strftime('%Y-%m-%d %H:%M:%S')} [{self.agent_id}] {msg}")
@@ -550,6 +566,10 @@ class Supervisor:
             return True
         integ = self.lay.integration_wt
         try:
+            if not self._prepare_integration():
+                gitops.reset_to(integ, before)   # task stays APPROVED: the merge is retried once the env is fixed
+                self._current = None
+                return False
             ok, out = self._shell(cmd, integ)
             gitops.remove_untracked(integ)
         except BaseException:
@@ -574,6 +594,8 @@ class Supervisor:
             return False
         with file_lock(self.lay.merge_lock):
             if not tasks.final_due(self.bb.read()):
+                return False
+            if time.monotonic() < self._integration_env_pause or not self._prepare_integration():
                 return False
             cmd, integ = self.cfg.final_checks, self.lay.integration_wt
             self.log(f"checks finaux : `{cmd}`")
@@ -700,6 +722,8 @@ class Supervisor:
         return None
 
     def _finish_pending_merges(self) -> bool:
+        if time.monotonic() < self._integration_env_pause:
+            return False
         pending = [t["id"] for t in self.bb.read()["tasks"] if t["status"] == tasks.APPROVED]
         return any([self._merge(tid) for tid in pending])
 

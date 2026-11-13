@@ -275,3 +275,12 @@ class PhaseTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RunShellTest(unittest.TestCase):
+    def test_interactive_prompt_fails_at_once_instead_of_waiting(self):
+        import tempfile
+        from factory.supervisor import run_shell
+        with tempfile.TemporaryDirectory() as d:
+            ok, _ = run_shell("read -r answer", Path(d), timeout_s=5)   # stdin closed: read fails, no timeout
+            self.assertFalse(ok)

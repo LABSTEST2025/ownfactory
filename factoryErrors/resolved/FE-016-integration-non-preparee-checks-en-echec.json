@@ -1,0 +1,20 @@
+{
+  "id": "FE-016",
+  "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13",
+  "status": "fixed",
+  "severity": "critical",
+  "component": "factory/supervisor.py (run_shell, _integration_green, _run_final_checks)",
+  "observed_at": "2026-11-13T14:44Z",
+  "title": "Les checks d'intégration tournent dans un worktree jamais préparé (pas de post_worktree) : toute tâche approuvée est rejetée",
+  "symptom": "P1-scaffold-tooling, approuvée par le reviewer, échoue deux fois au merge : d'abord `npx eslint` attend une réponse à « install eslint? » sur le terminal du superviseur jusqu'au timeout (30 min), puis `Cannot find package 'eslint'`. La tâche passe BLOCKED après 3 tentatives sans que son code soit en cause.",
+  "root_cause": "1) post_worktree n'est exécuté que pour les worktrees de tâche, jamais pour .factory/worktrees/_integration, où tournent integration_checks et final_checks ; les dépendances (node_modules, .venv) y manquent. 2) run_shell héritait du stdin du superviseur : une invite interactive (npx) bloquait jusqu'au timeout.",
+  "evidence": [
+    "/home/hermes/coding/resumeBuilder/.factory/errors/ (integration_failed 15:14 timeout make check ; 18:37 ERR_MODULE_NOT_FOUND eslint)",
+    "feedback des tentatives 2 et 3 de P1-scaffold-tooling dans state.json"
+  ],
+  "impact": "Bloque tout projet dont les checks ont besoin de dépendances installées ; coûte des tentatives, 30 min de timeout par essai, et un coder + une revue refaits si l'humain lance `unblock`.",
+  "workaround": "Remise manuelle de la tâche en APPROVED (branche intacte) après le correctif ; mergée à 20:58.",
+  "proposed_fix": "run_shell : stdin=DEVNULL. _prepare_integration() : post_worktree lancé dans l'intégration avant integration_checks et final_checks ; en cas d'échec, erreur `environment`, merge annulé mais tâche laissée APPROVED, et merges en pause 15 min. Test : une commande qui lit stdin échoue aussitôt.",
+  "fixed_in": "software-factory (commit de ce correctif)",
+  "note": "Idée complémentaire : `factory unblock --approved` pour remettre en APPROVED une tâche bloquée au merge pour une cause d'environnement, sans refaire le travail."
+}
