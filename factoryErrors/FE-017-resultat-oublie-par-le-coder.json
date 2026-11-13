@@ -1,0 +1,18 @@
+{
+  "id": "FE-017",
+  "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13",
+  "status": "open",
+  "severity": "medium",
+  "component": "factory/supervisor.py (_work), contrats coder / CORE",
+  "observed_at": "2026-11-13T21:19Z",
+  "title": "Un coder qui a fini (checks verts) oublie d'écrire .factory-result.json et perd une tentative",
+  "symptom": "P1-domain-contract, tentative 1 (DeepSeek V4.1 Flash) : `make check` vert deux fois (79 tests TS, 85 tests Python, 0 clone, aucun secret), puis l'agent rend la main sans écrire le fichier résultat. Le superviseur renvoie la tâche (invalid_result) ; la tentative 2 repart en relisant tous les documents.",
+  "root_cause": "La consigne d'écrire le résultat n'est qu'une ligne du prompt ; un modèle rapide la perd après un long travail. Le superviseur ne donne aucune seconde chance alors que la CLI s'est terminée normalement (code 0).",
+  "evidence": [
+    "/home/hermes/coding/resumeBuilder/.factory/logs/P1-domain-contract.coder.a1.20261113T210755.log (lignes ~4353-4461 : make check vert, puis fin sans écriture)"
+  ],
+  "impact": "Tentative gaspillée (sur 3), temps et crédits doublés ; avec un modèle peu discipliné, risque de BLOCKED sur un travail correct.",
+  "workaround": null,
+  "proposed_fix": "Si l'agent sort en code 0 sans fichier résultat (et sans timeout ni limite de fournisseur), relancer UNE fois la même session avec un prompt court : « Ton travail est terminé ? Écris maintenant uniquement le JSON résultat dans <chemin> » (opencode : `opencode run --continue` ou `--session <id>` ; claude : `--continue`). Option provider `resume_args`. Ne compter une tentative qu'après cet échec. Renforcer aussi le contrat : rappeler l'écriture du résultat en toute dernière ligne du prompt.",
+  "fixed_in": null
+}
