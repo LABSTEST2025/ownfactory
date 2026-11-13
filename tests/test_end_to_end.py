@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -756,14 +757,64 @@ class EndToEndTest(unittest.TestCase):
         [err] = self.errors(kind="rate_limited")
         self.assertEqual(err["family"], "environnement")
         self.assertIn("hit your 5-hour limit", err["message"])
+        self.assertIn("en pause jusqu'à", err["message"])
+        until = tasks.provider_paused_until(self.state(), "fake")
+        self.assertGreater(until, datetime.now(timezone.utc))      # "resets 2:30pm (UTC)" (parsing: test_tasks)
+        self.assertIn("Provider fake en pause", project.status_text(self.repo))
+        # every supervisor of that provider waits, without launching an agent nor recording errors
+        self.assertFalse(self.sup("planner").run_once())
+        self.assertFalse(self.sup("reviewer").run_once())
+        self.assertEqual(tasks.get(self.state(), "P1")["status"], tasks.TODO)
+        self.assertEqual(len(self.errors(kind="rate_limited")), 1)
+        self.lift_pauses()
         self.sup("planner").run_once()
         with mock.patch.dict(os.environ, {"FAKE_RATE_LIMIT": "reviewer"}):
             self.sup("reviewer").run_once()
+        self.lift_pauses()
         p1 = tasks.get(self.state(), "P1")
         self.assertEqual((p1["status"], p1["review_failures"]), (tasks.TO_REVIEW, 0))
         self.assertEqual(self.errors(kind="invalid_review"), [])     # no longer blamed on the agent
         self.sup("reviewer").run_once()
         self.assertEqual(self.status("P1"), tasks.MERGED)
+
+    def lift_pauses(self):
+        with Blackboard(Layout(self.repo).state).modify() as s:
+            s["provider_pauses"] = {}
+
+    def test_a_paused_provider_does_not_stop_the_others_nor_pending_merges(self):
+        project.init(self.repo, "goal.md", self.cfg_path, phases=[])
+        self.assertTrue(self.sup("planner").run_once())
+        self.assertTrue(self.sup("reviewer").run_once())       # P1 approved and merged
+        with Blackboard(Layout(self.repo).state).modify() as s:
+            tasks.pause_provider(s, "other", datetime.now(timezone.utc) + timedelta(hours=1))
+        self.assertIsNone(tasks.provider_paused_until(self.state(), "fake"))
+        self.assertIn("Provider other en pause", project.status_text(self.repo))
+
+    def test_up_runs_supervisors_unbuffered(self):
+        project.init(self.repo, "goal.md", self.cfg_path, phases=[])
+        with mock.patch.object(cli, "subprocess") as sp:          # only cli's view: git still runs
+            popen = sp.Popen
+            popen.return_value.wait.return_value = 0
+            self.assertEqual(cli.main(["--root", str(self.repo), "up"]), 0)
+        self.assertTrue(popen.call_args_list)
+        for call in popen.call_args_list:
+            self.assertEqual(call.kwargs["env"]["PYTHONUNBUFFERED"], "1")
+
+    def test_errors_groups_consecutive_repeats(self):
+        lay = Layout(self.repo)
+        for msg in ["\x1b[91mError:\x1b[0m limit", "\x1b[91mError:\x1b[0m limit", "boom", "Error: limit"]:
+            errors.record(lay.errors, "rate_limited", task_id="arch", attempt=1, agent_id="a-1", message=msg)
+        self.assertEqual(self.errors()[0]["message"], "Error: limit")      # colour codes stripped
+
+        def printed(*argv):
+            with mock.patch("builtins.print") as p:
+                cli.main(["--root", str(self.repo), "errors", *argv])
+            return [str(c.args[0]) for c in p.call_args_list if c.args and " rate_limited " in str(c.args[0])]
+
+        lines = printed()
+        self.assertEqual(len(lines), 3)                                     # the third one breaks the run
+        self.assertIn("×2 jusqu'à", lines[0])
+        self.assertEqual(len(printed("-v")), 4)
 
     def test_once_exit_code_reports_the_provider_limit(self):
         project.init(self.repo, "goal.md", self.cfg_path, phases=[])

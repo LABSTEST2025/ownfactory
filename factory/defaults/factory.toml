@@ -16,7 +16,7 @@ lease_minutes = 120         # une tâche réclamée depuis plus longtemps est re
 # barrière : les agents tournent sous votre compte et peuvent lire vos fichiers ; préférez des clés
 # dédiées avec un plafond de dépense.
 # secret_env = ["*_API_KEY", "*_TOKEN", "*_SECRET", "*_PASSWORD", "AWS_*"]
-rate_limit_pause_minutes = 15   # quota/limite du fournisseur : tâche rendue sans perdre d'essai, puis pause
+rate_limit_pause_minutes = 15   # quota/limite du fournisseur sans heure de reprise annoncée : durée de la pause du provider
 # Checks mécaniques : les capteurs sont DÉFINIS DANS LE PROJET (ruff, eslint, pyright, tsc, pytest,
 # vitest, semgrep, dependency-cruiser, jscpd…, orchestrés par lefthook ou un Makefile) ; la factory
 # ne connaît que les commandes. Le superviseur commite avec --no-verify : les hooks git du projet ne

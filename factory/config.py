@@ -96,7 +96,7 @@ class Config:
     format: str                 # applied by the supervisor before committing a code task ("" = off)
     protected: tuple[str, ...]  # check configuration a task may only change if the plan allows it
     suppressions: str           # added noqa/ts-ignore/skip…: "review" (reviewer demands a reason), "reject", "off"
-    rate_limit_pause_minutes: int   # pause of a supervisor whose agent hit its provider's limit
+    rate_limit_pause_minutes: int   # provider pause after a limit, when the CLI announces no reset time
     post_worktree: str
     keep_merged_worktrees: bool     # False: a task's worktree is removed once merged (its branch stays)
     review_diff_limit: int

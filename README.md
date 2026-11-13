@@ -275,8 +275,11 @@ sa **famille** et où chercher la correction :
 Les rejets du reviewer ne sont pas des erreurs : ils restent dans le `feedback` de la tâche.
 Un plantage du superviseur ne l'arrête pas : l'incident est enregistré et la tâche rendue.
 Un agent arrêté par la limite de son fournisseur (quota, « rate limit », 429…) ne coûte ni essai ni
-revue invalide : la tâche est rendue telle quelle et le superviseur fait une pause
-(`rate_limit_pause_minutes`) ; `factory agent --once` sort alors avec le code 5.
+revue invalide : la tâche est rendue telle quelle et le provider est mis en pause pour **tous** ses
+superviseurs jusqu'à la réinitialisation annoncée par la CLI (« Resets at … », « resets 1:30pm (UTC) »,
+plafonnée à 12 h), ou `rate_limit_pause_minutes` si elle n'en annonce pas ; `factory status` l'affiche.
+Un seul incident est donc enregistré par limite atteinte ; `factory errors` regroupe de toute façon
+les répétitions consécutives (`-v` les détaille). `factory agent --once` sort alors avec le code 5.
 Le log complet de chaque appel d'agent est dans `.factory/logs/`.
 
 ## Fonctionnement

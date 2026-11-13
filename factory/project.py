@@ -216,6 +216,9 @@ def status_text(root: Path) -> str:
     for t in s["tasks"]:
         desc = t["desc"].splitlines()[0][:60]
         lines.append(f"{t['id']:<14} {t['kind']:<12} {t['status']:<12} {t['attempt']:<5} {t['claimed_by'] or '-':<14} {desc}")
+    for provider, until in tasks.active_pauses(s).items():
+        lines.append(f"\n⏸ Provider {provider} en pause jusqu'à {until:%Y-%m-%d %H:%M} UTC (limite atteinte) :"
+                     " ses superviseurs ne lancent aucun agent d'ici là")
     for t in tasks.pending_gates(s):
         what = f"Phase {t['id']} approuvée et mergée : relisez {t['artifact']}" if tasks.is_phase(t) \
             else f"Plan {t['id']} approuvé et mergé : relisez-le"

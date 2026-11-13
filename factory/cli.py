@@ -55,13 +55,16 @@ def cmd_up(a: argparse.Namespace) -> int:
     root = _root(a.root)
     cfg = config.load(Layout(root).config)
     pkg_parent = str(Path(__file__).resolve().parent.parent)
-    env = os.environ | {"PYTHONPATH": os.pathsep.join(filter(None, [pkg_parent, os.environ.get("PYTHONPATH")]))}
+    # PYTHONUNBUFFERED: through a pipe (`factory up | tee up.log`) Python would hold the supervisors'
+    # messages in its buffer for hours.
+    env = os.environ | {"PYTHONPATH": os.pathsep.join(filter(None, [pkg_parent, os.environ.get("PYTHONPATH")])),
+                        "PYTHONUNBUFFERED": "1"}
     procs = []
     for role, n in cfg.pool.items():
         for i in range(1, n + 1):
             cmd = [sys.executable, "-m", "factory", "--root", str(root), "agent", role, "--id", f"{role}-{i}"]
             procs.append(subprocess.Popen(cmd, env=env))
-    print(f"{len(procs)} superviseurs lancés. Ctrl-C pour arrêter. Suivi : `factory status`.")
+    print(f"{len(procs)} superviseurs lancés. Ctrl-C pour arrêter. Suivi : `factory status`.", flush=True)
     try:
         codes = [p.wait() for p in procs]
     except KeyboardInterrupt:
@@ -84,20 +87,40 @@ def cmd_errors(a: argparse.Namespace) -> int:
     if not entries:
         print("Aucune erreur enregistrée.")
         return 0
-    for e in entries:
-        lines = [l for l in (e.get("message") or "").splitlines() if l.strip()] or [""]
-        # command output ends with the verdict ("FAILED (failures=1)", "Error: …"): messages shaped
-        # "`cmd` :\n<output>" show their last line; other messages lead with it
-        headline = lines[-1] if e.get("kind") == "checks_failed" or lines[0].rstrip().endswith(":") else lines[0]
-        print(f"{e.get('at', '?')}  {e.get('family', '?'):<13} {e.get('kind', '?'):<20} {e.get('task') or '-':<16} {headline.strip()[:90]}")
+    groups = _grouped(entries, a.verbose)
+    for e, n, last in groups:
+        repeat = f"×{n} jusqu'à {last.get('at', '?')} : " if n > 1 else ""
+        print(f"{e.get('at', '?')}  {e.get('family', '?'):<13} {e.get('kind', '?'):<20} {e.get('task') or '-':<16} "
+              f"{repeat}{_headline(e)[:90]}")
         if a.verbose:
             print(f"    à corriger : {e.get('where_to_fix')}")
             if e.get("log"):
                 print(f"    log agent  : {e['log']}")
             print(f"    fichier    : {e['file']}")
     if not a.verbose:
-        print(f"\n{len(entries)} erreur(s). Détails : `factory errors -v` ou les fichiers de {Layout(_root(a.root)).errors}")
+        incidents = f" ({len(groups)} incident(s), répétitions regroupées)" if len(groups) < len(entries) else ""
+        print(f"\n{len(entries)} erreur(s){incidents}. Détails : `factory errors -v` ou les fichiers de {Layout(_root(a.root)).errors}")
     return 0
+
+
+def _headline(e: dict) -> str:
+    lines = [l for l in errors.strip_ansi(e.get("message") or "").splitlines() if l.strip()] or [""]
+    # command output ends with the verdict ("FAILED (failures=1)", "Error: …"): messages shaped
+    # "`cmd` :\n<output>" show their last line; other messages lead with it
+    return (lines[-1] if e.get("kind") == "checks_failed" or lines[0].rstrip().endswith(":") else lines[0]).strip()
+
+
+def _grouped(entries: list[dict], verbose: bool) -> list[tuple[dict, int, dict]]:
+    """Consecutive repeats of one incident (same task, kind, headline) as (first, count, last); -v keeps them all."""
+    groups: list[tuple[dict, int, dict]] = []
+    for e in entries:
+        if groups and not verbose:
+            first, n, _ = groups[-1]
+            if (first.get("task"), first.get("kind"), _headline(first)) == (e.get("task"), e.get("kind"), _headline(e)):
+                groups[-1] = (first, n + 1, e)
+                continue
+        groups.append((e, 1, e))
+    return groups
 
 
 def cmd_findings(a: argparse.Namespace) -> int:

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 import time
 from pathlib import Path
@@ -25,12 +26,20 @@ KINDS: dict[str, tuple[str, str]] = {
     "invalid_result": ("agent", "l'agent n'a pas écrit un résultat valide : voir le log ; si ça se répète, revoir le contrat ou prompts.py"),
     "invalid_review": ("agent", "le reviewer n'a pas rendu de verdict exploitable : voir le log ; si ça se répète, revoir contrat/factory"),
     "environment": ("environnement", "git, post_worktree ou worktree manquant : corriger la machine ou la config"),
-    "rate_limited": ("environnement", "quota ou limite de débit du fournisseur atteint : tâche rendue sans perdre d'essai, superviseur en pause ; attendre la réinitialisation ou changer de provider"),
+    "rate_limited": ("environnement", "quota ou limite de débit du fournisseur atteint : tâche rendue sans perdre d'essai, provider en pause pour tous ses superviseurs jusqu'à la réinitialisation annoncée (sinon rate_limit_pause_minutes) ; attendre, ou changer de provider"),
     "invalid_audit": ("agent", "l'audit de sécurité n'a pas produit de rapport valide (résultat, findings.json, validateurs) : voir le log et le rapport conservé dans .factory/audit/ ; `factory audit` pour relancer après un échec définitif"),
     "review_input_failed": ("environnement", "une commande d'entrée du reviewer ou de l'audit (ex. ocr) a échoué : la revue ou l'audit a continué sans elle ; vérifier l'outil, sa config et ses secrets (inputs_env_allow)"),
     "provider_unavailable": ("environnement", "la CLI de l'agent est introuvable : installer ou corriger [providers]"),
     "supervisor_crash": ("factory", "bug de la factory : voir la traceback"),
 }
+
+
+ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+
+
+def strip_ansi(text: str) -> str:
+    """Terminal colour codes that CLIs print even into a log file."""
+    return ANSI.sub("", text)
 
 
 def record(errors_dir: Path, kind: str, *, task_id: str | None, attempt: int | None, agent_id: str,
@@ -45,7 +54,7 @@ def record(errors_dir: Path, kind: str, *, task_id: str | None, attempt: int | N
         "task": task_id,
         "attempt": attempt,
         "agent": agent_id,
-        "message": message,
+        "message": strip_ansi(message),
         "log": str(log) if log else None,
         "traceback": traceback,
         "where_to_fix": fix,

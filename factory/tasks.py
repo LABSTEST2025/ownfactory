@@ -644,6 +644,34 @@ def goal_complete(state: dict) -> bool:
             and (not audit.get("required") or audit.get("status") == ACCEPTED))
 
 
+# ---- provider pauses ----------------------------------------------------------
+# A provider that refused an agent (quota, rate limit) is paused for every supervisor using it,
+# until its announced reset: no agent of that provider is launched before (`provider_pauses`
+# is absent from states created before this existed).
+
+def pause_provider(state: dict, provider: str, until: datetime) -> datetime:
+    """Pause `provider` until `until` (an existing later pause wins). Returns the effective end."""
+    pauses = state.setdefault("provider_pauses", {})
+    current = pauses.get(provider)
+    if current and datetime.fromisoformat(current) >= until:
+        return datetime.fromisoformat(current)
+    pauses[provider] = until.isoformat(timespec="seconds")
+    return until
+
+
+def provider_paused_until(state: dict, provider: str, now: datetime | None = None) -> datetime | None:
+    until = (state.get("provider_pauses") or {}).get(provider)
+    if not until:
+        return None
+    until_dt = datetime.fromisoformat(until)
+    return until_dt if until_dt > (now or datetime.now(timezone.utc)) else None
+
+
+def active_pauses(state: dict, now: datetime | None = None) -> dict[str, datetime]:
+    return {p: u for p in state.get("provider_pauses") or {}
+            if (u := provider_paused_until(state, p, now)) is not None}
+
+
 # ---- final security audit ---------------------------------------------------
 
 def _audit_event(state: dict, audit: dict, to: str, actor: str, note: str) -> None:

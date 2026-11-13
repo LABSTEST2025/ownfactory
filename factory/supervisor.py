@@ -18,7 +18,9 @@ import subprocess
 import time
 import traceback
 from collections.abc import Callable
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from factory import config, envfile, errors, gitops, prompts, results, tasks
 from factory.layout import SCRATCH_DIRNAME, Layout
@@ -40,11 +42,51 @@ def rate_limit_message(log_path: Path | None, tail: int = 8) -> str | None:
     if not log_path or not log_path.exists():
         return None
     text = log_path.read_text(encoding="utf-8", errors="replace")
-    output = text.split("=== OUTPUT ===", 1)[-1]
+    output = errors.strip_ansi(text.split("=== OUTPUT ===", 1)[-1])
     for line in reversed([l for l in output.splitlines() if l.strip()][-tail:]):
         if RATE_LIMIT.search(line):
             return line.strip()[:300]
     return None
+
+
+# When the provider says it: "Resets at 2026-11-13T13:30:00.000Z", or "resets 1:30pm (UTC)".
+RESET_ISO = re.compile(r"resets? at (\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d)?)", re.I)
+RESET_CLOCK = re.compile(r"resets? (?:at )?(\d{1,2})(?::(\d\d))?\s*(am|pm)?\s*\(([^)]+)\)", re.I)
+MAX_PAUSE = timedelta(hours=12)   # an announced reset further away (weekly limit, misread) is re-tried after this
+
+
+def provider_reset_at(line: str, now: datetime) -> datetime | None:
+    """The reset time announced in a provider-limit message, if it gives one."""
+    if m := RESET_ISO.search(line):
+        try:
+            at = datetime.fromisoformat(m.group(1).replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+    if m := RESET_CLOCK.search(line):
+        hour, minute, ampm, zone = int(m.group(1)), int(m.group(2) or 0), (m.group(3) or "").lower(), m.group(4).strip()
+        if ampm:
+            if not 1 <= hour <= 12:
+                return None
+            hour = hour % 12 + (12 if ampm == "pm" else 0)
+        if hour > 23 or minute > 59:
+            return None
+        try:
+            tz = timezone.utc if zone.upper() in ("UTC", "GMT") else ZoneInfo(zone)
+        except (ZoneInfoNotFoundError, ValueError):
+            return None
+        local_now = now.astimezone(tz)
+        at = local_now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        return at if at > local_now else at + timedelta(days=1)
+    return None
+
+
+def pause_end(line: str, now: datetime, default_minutes: int) -> datetime:
+    """Until when to pause a provider after `line`: its announced reset (+1 min), else the default pause."""
+    reset = provider_reset_at(line, now)
+    if reset is None or reset <= now:
+        return now + timedelta(minutes=default_minutes)
+    return min(reset + timedelta(minutes=1), now + MAX_PAUSE)
 
 
 def run_shell(command: str, cwd: Path, timeout_s: int = 1800, env: dict[str, str] | None = None) -> tuple[bool, str]:
@@ -73,13 +115,14 @@ class Supervisor:
         self._agent_log: Path | None = None
         self.crashed = False
         self.rate_limited = False
+        self._announced_pause: datetime | None = None
 
     def _shell(self, command: str, cwd: Path) -> tuple[bool, str]:
         """Project commands (checks, format, post_worktree) run agent-written code: no secrets for them."""
         return run_shell(command, cwd, env=config.scrub_env(dict(os.environ), self.cfg.secret_env))
 
     def log(self, msg: str) -> None:
-        self._log(f"[{self.agent_id}] {msg}")
+        self._log(f"{time.strftime('%Y-%m-%d %H:%M:%S')} [{self.agent_id}] {msg}")
 
     # ---- loop -------------------------------------------------------------
 
@@ -90,10 +133,7 @@ class Supervisor:
                 self.log("objectif terminé, arrêt")
                 return
             if not self.run_once():
-                time.sleep(poll_s)
-            if self.rate_limited:
-                self.log(f"limite du fournisseur atteinte : pause de {self.cfg.rate_limit_pause_minutes} min")
-                time.sleep(self.cfg.rate_limit_pause_minutes * 60)
+                time.sleep(poll_s)   # also while the provider is paused: the pause is in the state
 
     def run_once(self) -> bool:
         """Process at most one unit of work. Returns False when there was nothing to do.
@@ -145,6 +185,14 @@ class Supervisor:
                 self.log(f"{tid} : bail expiré, tâche rendue")
         if self._run_final_checks():
             return True
+        paused = tasks.provider_paused_until(self.bb.read(), self.role.provider)
+        if paused:
+            if paused != self._announced_pause:
+                self._announced_pause = paused
+                self.log(f"provider {self.role.provider} en pause jusqu'à {paused:%Y-%m-%d %H:%M} UTC : aucun agent lancé")
+            # merging approved work launches no agent
+            return self.role.kind == "reviewer" and self._finish_pending_merges()
+        self._announced_pause = None
         if self.cfg.audit.enabled and self.role.name == self.cfg.audit.role and self._run_audit():
             return True
         if self.role.kind == "reviewer":
@@ -244,11 +292,20 @@ class Supervisor:
         line = rate_limit_message(self._agent_log)
         if not line:
             return False
-        self.rate_limited = True
-        self.log(f"{tid} : limite du fournisseur — {line}")
-        self._error("rate_limited", line)
+        self._pause_provider(tid, line)
         self._undo_claim(tid, expected, back, f"limite du fournisseur : {line[:150]}")
         return True
+
+    def _pause_provider(self, what: str, line: str) -> None:
+        """Pause this role's provider for every supervisor until its reset: one error per incident."""
+        now = datetime.now(timezone.utc)
+        with self.bb.modify() as s:
+            until = tasks.pause_provider(s, self.role.provider, pause_end(line, now, self.cfg.rate_limit_pause_minutes))
+        self.rate_limited = True
+        self._announced_pause = until
+        pause = f"provider {self.role.provider} en pause jusqu'à {until:%Y-%m-%d %H:%M} UTC"
+        self.log(f"{what} : limite du fournisseur — {line} — {pause}")
+        self._error("rate_limited", f"{line} — {pause}")
 
     # ---- doer -------------------------------------------------------------
 
@@ -584,9 +641,7 @@ class Supervisor:
         result_path.unlink(missing_ok=True)
         if error and not timed_out and rate_limit_message(self._agent_log):
             line = rate_limit_message(self._agent_log)
-            self.rate_limited = True
-            self.log(f"audit : limite du fournisseur — {line}")
-            self._error("rate_limited", line)
+            self._pause_provider("audit", line)
             with self.bb.modify() as s:
                 tasks.hand_back_audit(s, self.agent_id, f"limite du fournisseur : {line}")
             gitops.discard_changes(wt)

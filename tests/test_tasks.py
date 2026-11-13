@@ -163,6 +163,35 @@ class RateLimitTest(unittest.TestCase):
                    "tokens, but can only afford 123370.")
             log.write_text(f"=== PROMPT ===\nx\n=== OUTPUT ===\n> build · anthropic/claude-opus-5.5\n{msg}\n")
             self.assertEqual(rate_limit_message(log), msg)
+            # colour codes of the CLI are dropped
+            log.write_text("=== PROMPT ===\nx\n=== OUTPUT ===\n\x1b[91m\x1b[1mError: \x1b[0mYou've hit your 5-hour limit\n")
+            self.assertEqual(rate_limit_message(log), "Error: You've hit your 5-hour limit")
+
+    def test_reset_time_announced_by_the_provider(self):
+        from factory.supervisor import pause_end, provider_reset_at
+        now = datetime(2026, 11, 13, 10, 5, tzinfo=timezone.utc)
+        claude = "Error: You've hit your 5-hour limit · resets 1:30pm (UTC) Resets at 2026-11-13T13:30:00.000Z."
+        self.assertEqual(provider_reset_at(claude, now), datetime(2026, 11, 13, 13, 30, tzinfo=timezone.utc))
+        self.assertEqual(provider_reset_at("resets 1:30pm (UTC)", now), datetime(2026, 11, 13, 13, 30, tzinfo=timezone.utc))
+        self.assertEqual(provider_reset_at("resets 9am (UTC)", now), datetime(2026, 11, 14, 9, 0, tzinfo=timezone.utc))
+        self.assertEqual(provider_reset_at("resets 3pm (Europe/Paris)", now), datetime(2026, 11, 13, 14, 0, tzinfo=timezone.utc))
+        for unknown in ("rate limit exceeded", "resets 1:30pm (Mars/Olympus)", "resets 13pm (UTC)"):
+            self.assertIsNone(provider_reset_at(unknown, now), unknown)
+        self.assertEqual(pause_end(claude, now, 15), datetime(2026, 11, 13, 13, 31, tzinfo=timezone.utc))
+        self.assertEqual(pause_end("429 too many requests", now, 15), now + timedelta(minutes=15))
+        self.assertEqual(pause_end("Resets at 2026-11-13T09:00:00Z", now, 15), now + timedelta(minutes=15))  # past
+        self.assertEqual(pause_end("Resets at 2026-11-20T09:00:00Z", now, 15), now + timedelta(hours=12))    # capped
+
+    def test_provider_pause_keeps_the_latest_end(self):
+        s = T.new_state("g")
+        now = datetime(2026, 11, 13, 10, 0, tzinfo=timezone.utc)
+        self.assertIsNone(T.provider_paused_until(s, "claude", now))
+        T.pause_provider(s, "claude", now + timedelta(hours=3))
+        self.assertEqual(T.pause_provider(s, "claude", now + timedelta(hours=1)), now + timedelta(hours=3))
+        self.assertEqual(T.provider_paused_until(s, "claude", now), now + timedelta(hours=3))
+        self.assertIsNone(T.provider_paused_until(s, "claude", now + timedelta(hours=4)))   # over
+        self.assertEqual(T.active_pauses(s, now), {"claude": now + timedelta(hours=3)})
+        self.assertIsNone(T.provider_paused_until({"tasks": []}, "claude", now))          # older states
 
 
 class FinalChecksTest(unittest.TestCase):
