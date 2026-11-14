@@ -1,0 +1,18 @@
+{
+  "id": "FE-021",
+  "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13",
+  "status": "open",
+  "severity": "medium",
+  "component": "factory/cli.py (cmd_up, cmd_agent)",
+  "observed_at": "2026-11-13T21:30Z",
+  "title": "Impossible d'arrêter, d'ajouter ou de relancer un rôle sans tout redémarrer ; ids en double non détectés",
+  "symptom": "Arrêter les coders pour la nuit, relancer coder-2 mort, ajouter un coder ou relancer coder-1 avec une nouvelle config : chaque fois via pkill/kill de PID et `tmux new-window 'factory agent coder --id coder-N'`. Relancer `factory up` alors qu'un `factory agent coder --id coder-1` tourne dans une autre fenêtre aurait créé deux superviseurs coder-1.",
+  "root_cause": "`factory up` lance tout le [pool] et ne sait que tout arrêter (Ctrl-C) ; aucun registre des superviseurs actifs.",
+  "evidence": [
+    "tmux resumebuilder-factory : fenêtre 0 `factory up`, fenêtres 1-2 `factory agent coder` lancées à la main"
+  ],
+  "impact": "Erreurs de manipulation (tuer le mauvais processus, orphelins FE-003, doublons d'id qui se disputent les mêmes tâches) ; arrêt ou montée en charge impossible sans interrompre un agent.",
+  "workaround": "pkill -f 'agent coder --id coder-N$' puis killpg de l'agent, tâches rendues à la main (FE-020).",
+  "proposed_fix": "Fichier de présence par superviseur (.factory/agents/<id>.pid + battement, cf. FE-018) ; `factory up --roles coder=2,reviewer=1` ; `factory stop [--role R | --id X] [--after-task]` (arrêt propre : finir ou rendre la tâche) ; refus de démarrer un id déjà vivant ; `factory status` liste les superviseurs et leur activité.",
+  "fixed_in": null
+}

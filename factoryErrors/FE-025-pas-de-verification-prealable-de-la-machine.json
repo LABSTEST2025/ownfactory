@@ -1,0 +1,18 @@
+{
+  "id": "FE-025",
+  "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13",
+  "status": "open",
+  "severity": "medium",
+  "component": "factory/cli.py (nouvelle commande), factory/project.py (init)",
+  "observed_at": "2026-11-14T09:34Z",
+  "title": "Aucune vérification préalable de la machine et des outils (mémoire, swap, CPU, CLI, navigateurs)",
+  "symptom": "Run lancé sur 2 vCPU / 7 Go sans swap, avec ~3 Go pris par VS Code Server et 4 sessions claude : OOM répétés (FE-018). semgrep, gitleaks et lefthook absents, découverts seulement par l'architecte. CLI opencode, providers et crédits vérifiés à la main avant le run.",
+  "root_cause": "`factory init`/`validate` ne vérifient que la configuration.",
+  "evidence": [
+    "free -m : 147 Mo libres à 09:34 le 2026-11-14 ; swapon : aucun swap"
+  ],
+  "impact": "Incidents d'environnement en plein run, coûteux à diagnostiquer, classés comme erreurs de tâches.",
+  "workaround": "Diagnostic manuel (ps, free, uptime), sessions inutiles fermées.",
+  "proposed_fix": "`factory doctor` : mémoire disponible et swap au regard de pool.coder × (post_worktree + checks), CPU, disque ; présence et version des CLI des providers, appel de test court par provider (crédits, quota, démarrage < 30 s) ; outils cités par les checks ; avertissements avant `up`, et rappel dans `status` quand la mémoire disponible passe sous un seuil.",
+  "fixed_in": null
+}

@@ -1,0 +1,18 @@
+{
+  "id": "FE-020",
+  "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13",
+  "status": "workaround",
+  "severity": "high",
+  "component": "factory/cli.py, factory/project.py (unblock), factory/tasks.py",
+  "observed_at": "2026-11-13T20:56Z",
+  "title": "Aucune commande pour rendre une tâche sans perdre de tentative : l'état a dû être modifié à la main 5 fois",
+  "symptom": "Pour une cause qui n'était pas celle de la tâche, il a fallu éditer .factory/state.json via un script Python : P1-scaffold-tooling BLOCKED → APPROVED (travail approuvé, merge raté à cause de FE-016) ; P1-client-store, P1-next-server-core, P1-a2ui-catalog BLOCKED/IN_PROGRESS → TODO en décrémentant la tentative (npm tué, FE-018) ; deux tâches IN_PROGRESS → TODO à l'arrêt des coders ; architecture IN_PROGRESS → TO_REVIEW en rejouant la fin de Supervisor._work (FE-003).",
+  "root_cause": "`factory unblock` ne connaît qu'une transition (BLOCKED → TODO), garde la tentative consommée, relance le travail et la revue ; aucune commande pour IN_PROGRESS orpheline, pour revenir à APPROVED, ni pour traiter un résultat déjà écrit.",
+  "evidence": [
+    "Scripts lancés le 2026-11-13 à 10:01 et 20:56, le 2026-11-14 à 07:58, 09:12 et 09:36 (voir l'historique de la conversation de pilotage)"
+  ],
+  "impact": "Manipulations risquées du blackboard (verrou, transitions non vérifiées, champs claimed_by/feedback à nettoyer) ; sans elles, tentatives perdues et travail refait (coût Opus/DeepSeek).",
+  "workaround": "Scripts Python utilisant Blackboard.modify / Supervisor._undo_claim.",
+  "proposed_fix": "`factory release <tâche> [--note]` : IN_PROGRESS/REVIEWING/BLOCKED(environnement) → TODO sans compter la tentative, worktree incomplet supprimé si post_worktree a échoué. `factory unblock --approved <tâche>` : BLOCKED après approbation → APPROVED (le merge est retenté). `factory resume <tâche>` : traiter un .factory-result.json déjà présent. Chaque commande journalise l'action humaine dans l'historique de la tâche.",
+  "fixed_in": null
+}

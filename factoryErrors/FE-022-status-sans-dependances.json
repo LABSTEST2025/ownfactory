@@ -1,0 +1,18 @@
+{
+  "id": "FE-022",
+  "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13",
+  "status": "open",
+  "severity": "low",
+  "component": "factory/cli.py (status)",
+  "observed_at": "2026-11-14T09:40Z",
+  "title": "`factory status` ne montre pas ce qu'attend chaque tâche TODO",
+  "symptom": "Les tâches sont listées dans l'ordre du plan ; un coder travaillant sur a2ui-catalog alors que des tâches plus haut sont TODO a semblé anormal à l'humain. Il a fallu calculer les dépendances non mergées à partir de state.json.",
+  "root_cause": "La colonne DESCRIPTION affiche le début de `desc` (toujours « Plan: docs/plan-P1.md (ownership table, conventions)… » ici) ; ni dépendances, ni état prêt/attente.",
+  "evidence": [
+    "factory status du 2026-11-14 09:34"
+  ],
+  "impact": "Lecture difficile de l'avancement et du chemin critique.",
+  "workaround": "Script lisant state.json (depends vs statuts).",
+  "proposed_fix": "Colonne ATTEND (dépendances non mergées) ou marqueur « prête » ; option `factory status --graph` (chemin critique) ; titre court par tâche plutôt que le début de desc.",
+  "fixed_in": null
+}

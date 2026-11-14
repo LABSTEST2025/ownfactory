@@ -1,0 +1,18 @@
+{
+  "id": "FE-026",
+  "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13",
+  "status": "open",
+  "severity": "low",
+  "component": "factory/supervisor.py (_prepare_integration)",
+  "observed_at": "2026-11-14T09:27Z",
+  "title": "post_worktree relancé dans l'intégration à chaque merge, même quand les dépendances n'ont pas changé",
+  "symptom": "Chaque merge refait `npm ci` (≈ 5 min, 1,7 Go réécrits), `uv sync` et l'installation de Chromium avant `make check` ; sur cette machine il est aussi la première victime des OOM (09:27, merges en pause 15 min).",
+  "root_cause": "Le correctif de FE-016 lance post_worktree sans condition.",
+  "evidence": [
+    "/home/hermes/coding/resumeBuilder/.factory/up.log : « post_worktree en échec dans l'intégration » à 09:27"
+  ],
+  "impact": "Merges lents (sérialisés sous le verrou de merge), mémoire et disque sollicités pour rien.",
+  "workaround": null,
+  "proposed_fix": "Mémoriser l'empreinte des fichiers de dépendances (package-lock.json, agent/uv.lock, ou `[factory] post_worktree_inputs`) dans .factory/integration-deps.sha et ne relancer post_worktree que si elle change (ou si l'installation précédente a échoué).",
+  "fixed_in": null
+}

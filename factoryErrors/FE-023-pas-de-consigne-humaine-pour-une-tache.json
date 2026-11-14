@@ -1,0 +1,18 @@
+{
+  "id": "FE-023",
+  "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13",
+  "status": "workaround",
+  "severity": "medium",
+  "component": "factory/cli.py, factory/prompts.py (_feedback)",
+  "observed_at": "2026-11-14T08:00Z",
+  "title": "Aucune commande pour donner une consigne humaine à une tâche en attente ou en cours",
+  "symptom": "Pour imposer les ports e2e configurables à P1-agent-runtime-e2e-harness (et à toutes les specs suivantes), il a fallu arrêter son coder, commiter dans son worktree et ajouter une entrée `feedback` dans state.json.",
+  "root_cause": "Les seuls canaux humains sont `revise` (phases/plan, avant l'étape suivante) et `unblock --note` (tâche BLOCKED).",
+  "evidence": [
+    "/home/hermes/coding/resumeBuilder/.factory/state.json, P1-agent-runtime-e2e-harness.feedback (by: humain)"
+  ],
+  "impact": "L'humain ne peut pas corriger le tir d'une tâche sans manipuler l'état ; une consigne transverse (« toutes les specs importent urls depuis ./ports ») n'atteint pas les tâches futures.",
+  "workaround": "Entrée feedback ajoutée à la main (by=humain), reprise par _feedback au prochain appel.",
+  "proposed_fix": "`factory note <tâche|--all-pending> \"…\"` : ajoute une consigne lue au prochain appel (doer et reviewer) ; pour une tâche IN_PROGRESS, option `--restart` qui rend la tâche sans compter la tentative (FE-020). Consignes globales dans un fichier `.factory/notes.md` injecté dans tous les prompts code.",
+  "fixed_in": null
+}
