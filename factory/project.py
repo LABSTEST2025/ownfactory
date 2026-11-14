@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import os
 import shutil
+import signal
 import subprocess
 import time
 from pathlib import Path
 
-from factory import config, envfile, errors, gitops, results, tasks
+from factory import config, envfile, errors, gitops, presence, results, tasks
 from factory.layout import ARCHIVE_DIRNAME, DIRNAME, SCRATCH_DIRNAME, Layout
 from factory.state import Blackboard
 
@@ -154,7 +155,102 @@ def unblock(root: Path, task_id: str, note: str) -> None:
         tasks.move(s, t, tasks.TODO, "human", note[:200])
 
 
-ARCHIVED = ("state.json", "config.toml", "contracts", "logs", "errors")
+ENV_BLOCKS = ("post_worktree a échoué", "création du worktree impossible")   # worktree to rebuild on release
+TARGETS = {"work": tasks.TODO, "review": tasks.TO_REVIEW, "approved": tasks.APPROVED}
+
+
+def release(root: Path, task_id: str, to: str | None = None, note: str = "", fresh_worktree: bool = False,
+            drop_result: bool = False) -> list[str]:
+    """Human: give a task back without counting its attempt (see tasks.release). Returns what was done."""
+    require_human()
+    lay = Layout(root)
+    cfg = config.load(lay.config)
+    bb = Blackboard(lay.state)
+    t = tasks.get(bb.read(), task_id)
+    status, holder = t["status"], t["claimed_by"]
+    target = TARGETS[to] if to else None
+    if fresh_worktree and (target in (tasks.TO_REVIEW, tasks.APPROVED) or status == tasks.REVIEWING):
+        raise ProjectError("--fresh-worktree ne vaut que pour un retour au travail (TODO) : la revue lit le worktree")
+    wt = lay.task_wt(task_id)
+    report = []
+    if status in tasks.CLAIMED:
+        if holder and presence.is_alive(lay.agents, holder):
+            raise ProjectError(f"{task_id} est détenue par {holder}, qui tourne : `factory stop --id {holder}` la rend "
+                               f"sans compter d'essai (ou `factory note {task_id} --restart -m \"…\"`)")
+        written = [r for r in (wt / results.RESULT_FILE, lay.result_stash(task_id)) if r.exists()]
+        if written and not drop_result:
+            raise ProjectError(f"l'agent de {task_id} a fini et écrit son résultat : `factory resume {task_id}` le traite "
+                               "(checks, revue) ; `--drop-result` pour le jeter et refaire le travail")
+        for r in written:
+            r.unlink()
+        if wt.exists():
+            if status == tasks.IN_PROGRESS:
+                gitops.commit_all(wt, f"{task_id}: travail interrompu (tâche rendue par l'humain)")
+            else:
+                gitops.discard_changes(wt)
+    with bb.modify() as s:
+        t = tasks.get(s, task_id)
+        if (t["status"], t["claimed_by"]) != (status, holder):
+            raise ProjectError(f"{task_id} a changé entre-temps ({t['status']}) : relancez la commande")
+        reason = t["feedback"][-1]["reason"] if t["feedback"] else ""
+        new = tasks.release(s, t, target, "human", cfg.reviews, note)
+        report.append(f"{task_id} : {status} → {new}, tentative {t['attempt']} (non comptée)")
+        env_block = status == tasks.BLOCKED and reason.startswith(ENV_BLOCKS)
+        if new == tasks.TODO and (fresh_worktree or env_block) and wt.exists():
+            gitops.remove_worktree(root, wt)      # under the state lock: no supervisor can claim it meanwhile
+            report.append("worktree supprimé (branche gardée) : recréé, avec post_worktree, à la prochaine tentative")
+    return report
+
+
+def note(root: Path, task_ids: list[str], text: str, all_pending: bool = False, global_: bool = False,
+         restart: bool = False) -> list[str]:
+    """Human instruction: for given tasks, every task still pending, and/or every task of the run (notes.md)."""
+    require_human()
+    if not text.strip():
+        raise ProjectError("consigne vide")
+    if not (task_ids or all_pending or global_):
+        raise ProjectError("préciser des tâches, --all-pending ou --global")
+    lay = Layout(root)
+    report = []
+    if global_:
+        with open(lay.notes, "a", encoding="utf-8") as fh:
+            fh.write(f"- ({time.strftime('%Y-%m-%d %H:%M')}) {text.strip()}\n")
+        report.append(f"consigne ajoutée à {lay.notes.relative_to(root)} : lue par chaque agent à son prochain appel")
+    targets: list[dict] = []
+    if task_ids or all_pending:
+        with Blackboard(lay.state).modify() as s:
+            chosen = tasks.pending_tasks(s) if all_pending else [tasks.get(s, tid) for tid in task_ids]
+            for t in chosen:
+                tasks.add_note(s, t, "human", text.strip())
+            targets = [{"id": t["id"], "status": t["status"], "claimed_by": t["claimed_by"]} for t in chosen]
+        report.append(f"consigne ajoutée à {len(targets)} tâche(s) : {', '.join(t['id'] for t in targets) or '-'}")
+    if restart:
+        running = {r["id"]: r for r in presence.records(lay.agents) if r["alive"]}
+        for t in targets:
+            if t["status"] not in tasks.CLAIMED:
+                continue
+            rec = running.get(t["claimed_by"])
+            if rec and rec.get("task") == t["id"] and rec.get("agent_pid"):
+                os.kill(rec["pid"], signal.SIGUSR1)
+                report.append(f"{t['id']} : agent de {t['claimed_by']} coupé, tâche relancée avec la consigne "
+                              "(tentative non comptée)")
+            elif rec:
+                report.append(f"{t['id']} : {t['claimed_by']} traite déjà le résultat de son agent ; la consigne "
+                              "servira à la prochaine tentative")
+            else:
+                report.append(f"{t['id']} : superviseur {t['claimed_by']} absent : `factory release {t['id']}` "
+                              f"ou `factory resume {t['id']}`")
+    return report
+
+
+def unpause(root: Path, providers: list[str]) -> list[str]:
+    """Human: lift provider pauses (credits reloaded, plan changed) before their announced reset."""
+    require_human()
+    with Blackboard(Layout(root).state).modify() as s:
+        return tasks.lift_pauses(s, providers, "human")
+
+
+ARCHIVED = ("state.json", "config.toml", "contracts", "logs", "errors", "notes.md")
 
 
 def clean(root: Path, integration: bool = False, force: bool = False) -> list[str]:
@@ -207,18 +303,44 @@ def clean(root: Path, integration: bool = False, force: bool = False) -> list[st
     return report
 
 
+def supervisors_lines(root: Path) -> list[str]:
+    recs = presence.records(Layout(root).agents)
+    if not recs:
+        return ["Superviseurs : aucun (`factory up`)"]
+    lines = ["Superviseurs :"]
+    for r in recs:
+        if not r["alive"]:
+            what = (f"mort sans s'arrêter proprement (vu {r.get('seen_at', '?')}) : `factory up` ou "
+                    f"`factory agent {r.get('role')} --id {r['id']}` reprend ses tâches")
+        elif r.get("agent_pid"):
+            what = f"{r.get('task')} : agent pid {r['agent_pid']} depuis {r.get('agent_since', '?')}"
+        elif r.get("task"):
+            what = f"{r['task']} : traitement (checks, revue, merge)"
+        else:
+            what = "en attente de travail"
+        stop = " — s'arrêtera après sa tâche" if r["alive"] and r.get("stop_requested") else ""
+        lines.append(f"  {r['id']:<14} {r.get('role', '?'):<12} pid {r.get('pid', '?'):<8} {what}{stop}")
+    return lines
+
+
 def status_text(root: Path) -> str:
     s = Blackboard(Layout(root).state).read()
     lines = [f"Objectif : {s['goal']['spec']}", ""]
     if s.get("phases"):
         lines.insert(1, "Phases : " + " → ".join([ph["name"] for ph in s["phases"]] + ["plan", "code"]))
+    agents_dir = Layout(root).agents
     lines.append(f"{'ID':<14} {'TYPE':<12} {'STATUT':<12} {'ESSAI':<5} {'AGENT':<14} DESCRIPTION")
     for t in s["tasks"]:
         desc = t["desc"].splitlines()[0][:60]
-        lines.append(f"{t['id']:<14} {t['kind']:<12} {t['status']:<12} {t['attempt']:<5} {t['claimed_by'] or '-':<14} {desc}")
+        agent = t["claimed_by"] or "-"
+        if t["claimed_by"] and not presence.is_alive(agents_dir, t["claimed_by"]):
+            desc = f"[superviseur absent : rendue à son redémarrage ou à la fin du bail] {desc}"
+        lines.append(f"{t['id']:<14} {t['kind']:<12} {t['status']:<12} {t['attempt']:<5} {agent:<14} {desc}")
+    lines += ["", *supervisors_lines(root)]
     for provider, until in tasks.active_pauses(s).items():
         lines.append(f"\n⏸ Provider {provider} en pause jusqu'à {until:%Y-%m-%d %H:%M} UTC (limite atteinte) :"
-                     " ses superviseurs ne lancent aucun agent d'ici là")
+                     f" ses superviseurs ne lancent aucun agent d'ici là (`factory unpause {provider}` pour reprendre"
+                     " plus tôt)")
     for t in tasks.pending_gates(s):
         what = f"Phase {t['id']} approuvée et mergée : relisez {t['artifact']}" if tasks.is_phase(t) \
             else f"Plan {t['id']} approuvé et mergé : relisez-le"

@@ -44,8 +44,19 @@ def _feedback(task: dict) -> str:
         return ""
     parts = ["## Previous feedback (most recent last) — address every point or argue why not"]
     for fb in task["feedback"]:
-        parts.append(f"### Attempt {fb['attempt']} — from {fb['by']}\n{fb['reason']}")
+        if fb.get("kind") == "note":
+            parts.append(f"### Instruction from the human (after attempt {fb['attempt']}) — binding\n{fb['reason']}")
+        else:
+            parts.append(f"### Attempt {fb['attempt']} — from {fb['by']}\n{fb['reason']}")
     return "\n\n".join(parts)
+
+
+def _notes(notes: str) -> str:
+    """Standing instructions from the human (`factory note --global`), for every task of the run."""
+    if not notes.strip():
+        return ""
+    return ("## Standing instructions from the human (binding, for every task of this run; a reviewer checks "
+            "them too)\n" + notes.strip())
 
 
 def _inputs(task: dict) -> str:
@@ -112,7 +123,7 @@ def _header(cfg: Config, role: Role, task: dict, steps: list[str]) -> str:
 
 
 def doer_prompt(cfg: Config, role: Role, task: dict, result_path: str, steps: list[str],
-                protected: list[str] | tuple[str, ...] = ()) -> str:
+                protected: list[str] | tuple[str, ...] = (), notes: str = "") -> str:
     schema = DOER_PLAN_SCHEMA if task["kind"] == "plan" else DOER_CODE_SCHEMA
     cmd = effective_checks(task, cfg.checks)
     checks = (f"\n- Before writing the result file, run `{cmd}` yourself and fix every failure. The supervisor "
@@ -142,7 +153,7 @@ def doer_prompt(cfg: Config, role: Role, task: dict, result_path: str, steps: li
         f"- Before you stop, write ONLY this JSON object to `{result_path}`:\n\n```json\n{schema}\n```\n"
         "- Without a valid result file your attempt counts as failed."
     )
-    return "\n\n".join(p for p in [_header(cfg, role, task, steps), _feedback(task), finish] if p)
+    return "\n\n".join(p for p in [_header(cfg, role, task, steps), _notes(notes), _feedback(task), finish] if p)
 
 
 def _previous_reviews(task: dict, role: Role) -> str:
@@ -171,11 +182,12 @@ def _tool_inputs(tool_inputs: list[dict] | None) -> str:
 
 
 def review_prompt(cfg: Config, role: Role, task: dict, result_path: str, stat: str, diff: str,
-                  steps: list[str], tool_inputs: list[dict] | None = None) -> str:
+                  steps: list[str], tool_inputs: list[dict] | None = None, notes: str = "") -> str:
     if len(diff) > cfg.review_diff_limit:
         diff = diff[: cfg.review_diff_limit] + "\n[... diff truncated: read the files directly ...]"
     sections = [
         _header(cfg, role, task, steps),
+        _notes(notes),
         f"## Doer's summary (claims to verify, not evidence)\n{task['summary'] or '(none)'}",
         _previous_reviews(task, role),
         _tool_inputs(tool_inputs),

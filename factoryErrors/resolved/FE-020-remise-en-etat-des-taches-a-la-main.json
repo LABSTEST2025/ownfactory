@@ -1,7 +1,7 @@
 {
   "id": "FE-020",
   "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13",
-  "status": "workaround",
+  "status": "fixed",
   "severity": "high",
   "component": "factory/cli.py, factory/project.py (unblock), factory/tasks.py",
   "observed_at": "2026-11-13T20:56Z",
@@ -14,5 +14,6 @@
   "impact": "Manipulations risquées du blackboard (verrou, transitions non vérifiées, champs claimed_by/feedback à nettoyer) ; sans elles, tentatives perdues et travail refait (coût Opus/DeepSeek).",
   "workaround": "Scripts Python utilisant Blackboard.modify / Supervisor._undo_claim.",
   "proposed_fix": "`factory release <tâche> [--note]` : IN_PROGRESS/REVIEWING/BLOCKED(environnement) → TODO sans compter la tentative, worktree incomplet supprimé si post_worktree a échoué. `factory unblock --approved <tâche>` : BLOCKED après approbation → APPROVED (le merge est retenté). `factory resume <tâche>` : traiter un .factory-result.json déjà présent. Chaque commande journalise l'action humaine dans l'historique de la tâche.",
-  "fixed_in": null
+  "fixed_in": "software-factory (commit de ce correctif)",
+  "fix": "`factory release <tâche> [--to work|review|approved] [--note] [--fresh-worktree] [--drop-result]` : IN_PROGRESS/REVIEWING d'un superviseur mort → TODO/TO_REVIEW, BLOCKED → TODO, TO_REVIEW ou APPROVED (si toutes les revues de la tentative avaient approuvé), sans compter la tentative ; travail partiel commité ; worktree supprimé (branche gardée) après un échec de post_worktree. Refusé si le superviseur tourne ou si un résultat est écrit. `factory resume <tâche>` traite le résultat d'un superviseur mort (reprise FE-003 en tant que cet id). Nouvelles transitions BLOCKED → TO_REVIEW / APPROVED (humain seulement). Tests : tests/test_human_commands.py."
 }

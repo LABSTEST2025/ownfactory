@@ -1,7 +1,7 @@
 {
   "id": "FE-003",
   "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13",
-  "status": "open",
+  "status": "fixed",
   "severity": "high",
   "component": "factory/supervisor.py, factory/cli.py (cmd_up)",
   "observed_at": "2026-11-13T10:00Z",
@@ -15,5 +15,6 @@
   "impact": "Travail d'agent perdu ou fait deux fois (coût, quota), tâche bloquée jusqu'à 2 h ; agents fantômes qui continuent d'écrire dans un worktree.",
   "workaround": "Rejouer à la main la fin de Supervisor._work avec le .factory-result.json existant (fait pour architecture le 2026-11-13 à 10:01). Ne redémarrer `factory up` que quand `pgrep -af 'opencode run'` est vide.",
   "proposed_fix": "1) Gestionnaire de signaux dans le superviseur et dans `factory up` : killpg du groupe de l'agent, puis rendre la tâche (IN_PROGRESS → TODO, sans perdre d'essai). 2) Au démarrage, un superviseur reprend les tâches IN_PROGRESS/REVIEWING à son id : s'il existe un .factory-result.json valide, le traiter ; sinon rendre la tâche. 3) Option `factory stop` qui fait un arrêt propre.",
-  "fixed_in": null
+  "fixed_in": "software-factory (commit de ce correctif)",
+  "fix": "Superviseur : SIGTERM/SIGHUP/SIGINT tuent le groupe de l'agent (SIGTERM, 10 s, SIGKILL) et rendent la tâche sans compter d'essai ; si l'agent a fini, le traitement du résultat se termine d'abord (second signal : interrompu, résultat gardé dans .factory/results/<tid>/). Au démarrage, un superviseur tue l'agent orphelin de son prédécesseur (pid + date de démarrage /proc dans .factory/agents/<id>.json), traite le résultat écrit ou rend la tâche ; merge interrompu annulé. `factory up` lance ses superviseurs dans leur propre session et leur transmet un seul SIGTERM. Checks, outils de revue et post_worktree tournent dans leur groupe (timeout : enfants tués aussi). Tests : tests/test_supervisors.py."
 }

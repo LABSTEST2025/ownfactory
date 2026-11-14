@@ -8,6 +8,7 @@ it enforces in code.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import os
 import shlex
@@ -22,13 +23,28 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from factory import config, envfile, errors, gitops, prompts, results, tasks
+from factory import config, envfile, errors, gitops, presence, prompts, results, tasks
 from factory.layout import SCRATCH_DIRNAME, Layout
 from factory.state import Blackboard, file_lock
 
 
 class ProviderUnavailable(Exception):
     pass
+
+
+class Stopping(BaseException):
+    """Raised by the signal handler: unwinds whatever the supervisor was doing (not an `Exception`, so that
+    the crash handlers do not count it against the task)."""
+
+
+class TaskRestart(BaseException):
+    """SIGUSR1 (`factory note --restart`): stop the agent and hand its task back without counting the attempt;
+    the supervisor goes on (and usually takes the task again, with the human's note)."""
+
+
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+RESTART_SIGNAL = signal.SIGUSR1
+AGENT_GRACE_S = 10     # an agent CLI asked to stop gets this long to exit before SIGKILL
 
 
 # Last lines of an agent CLI that stopped because of its provider, not because of the task.
@@ -89,16 +105,47 @@ def pause_end(line: str, now: datetime, default_minutes: int) -> datetime:
     return min(reset + timedelta(minutes=1), now + MAX_PAUSE)
 
 
-def run_shell(command: str, cwd: Path, timeout_s: int = 1800, env: dict[str, str] | None = None) -> tuple[bool, str]:
+def kill_group(proc: subprocess.Popen, grace_s: float = 0) -> None:
+    """Stop a process started with start_new_session and everything it spawned (npm, browsers, servers)."""
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(proc.pid, signal.SIGTERM if grace_s else signal.SIGKILL)
+    if grace_s:
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=grace_s)
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(proc.pid, signal.SIGKILL)       # what ignored SIGTERM, or outlived the group leader
+    proc.wait()
+
+
+def run_group(argv: list[str], cwd: Path, env: dict[str, str] | None, timeout_s: float) -> tuple[int | None, str, str]:
+    """Run a command in its own process group: on timeout, or when the supervisor stops, the whole group is
+    killed (killing bash alone leaves its children running, and holding the output pipe open).
+    Returns (exit code, or None on timeout; stdout; stderr)."""
+    # stdin=DEVNULL: an interactive prompt (e.g. `npx` asking to install a missing package) must fail
+    # at once, not wait on the supervisor's terminal until the timeout.
+    proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, start_new_session=True)
     try:
-        # stdin=DEVNULL: an interactive prompt (e.g. `npx` asking to install a missing package) must fail
-        # at once, not wait on the supervisor's terminal until the timeout.
-        p = subprocess.run(["bash", "-c", command], cwd=cwd, capture_output=True, text=True, timeout=timeout_s,
-                           env=env, stdin=subprocess.DEVNULL)
+        out, err = proc.communicate(timeout=timeout_s)
     except subprocess.TimeoutExpired:
+        kill_group(proc)
+        try:
+            out, err = proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:     # a process that left the group still holds the pipe
+            out, err = "", ""
+        return None, out or "", err or ""
+    except BaseException:
+        kill_group(proc, grace_s=5)
+        raise
+    return proc.returncode, out, err
+
+
+def run_shell(command: str, cwd: Path, timeout_s: int = 1800, env: dict[str, str] | None = None) -> tuple[bool, str]:
+    code, out, err = run_group(["bash", "-c", command], cwd, env, timeout_s)
+    if code is None:
         return False, f"timeout après {timeout_s}s : {command}"
-    out = (p.stdout + p.stderr).strip().splitlines()
-    return p.returncode == 0, "\n".join(out[-60:])
+    lines = (out + err).strip().splitlines()
+    return code == 0, "\n".join(lines[-60:])
 
 
 class Supervisor:
@@ -119,6 +166,160 @@ class Supervisor:
         self.rate_limited = False
         self._announced_pause: datetime | None = None
         self._integration_env_pause: float = 0.0   # monotonic time until which merges wait (broken environment)
+        self._presence: presence.Presence | None = None
+        self._old_handlers: dict[int, object] = {}
+        self._stop_signal: str | None = None    # set by the first stop signal
+        self._busy = 0                          # > 0 while processing a finished agent's result: a first signal waits
+        self._agent_running = False
+        self._releasing = False
+
+    # ---- lifecycle: registry, signals, recovery -----------------------------
+
+    def start(self) -> None:
+        """Become the only live supervisor with this id, stop cleanly on SIGTERM/SIGHUP/SIGINT, and take over
+        what a previous holder of the id left behind (its agent still running, its claimed tasks)."""
+        if self._presence:
+            return
+        pres = presence.Presence(self.lay.agents, self.agent_id, self.role.name)
+        previous = pres.acquire()
+        self._presence = pres
+        try:
+            for sig in STOP_SIGNALS:
+                self._old_handlers[sig] = signal.signal(sig, self._on_signal)
+            self._old_handlers[RESTART_SIGNAL] = signal.signal(RESTART_SIGNAL, self._on_restart)
+        except ValueError:       # not the main thread (tests): no signal handling
+            pass
+        killed = presence.kill_orphan_agent(previous, AGENT_GRACE_S)
+        if killed:
+            self.log(f"agent orphelin du superviseur précédent arrêté (pid {killed})")
+        self._recover()
+
+    def close(self) -> None:
+        for sig, old in self._old_handlers.items():
+            signal.signal(sig, old)
+        self._old_handlers.clear()
+        if self._presence:
+            self._presence.release()
+            self._presence = None
+
+    def _on_signal(self, signum: int, frame: object) -> None:
+        if self._releasing:
+            return                        # already unwinding: let the hand-back finish
+        first = self._stop_signal is None
+        self._stop_signal = signal.Signals(signum).name
+        if first and self._busy and not self._agent_running:
+            self.log(f"{self._stop_signal} : arrêt après le traitement du résultat en cours "
+                     "(renvoyer le signal pour l'interrompre ; il sera repris au redémarrage)")
+            return
+        raise Stopping(self._stop_signal)
+
+    def _on_restart(self, signum: int, frame: object) -> None:
+        held = self._current
+        if self._releasing or not self._agent_running or not held or held[1] not in tasks.CLAIMED:
+            self.log("relance demandée : aucun agent en cours sur une tâche, la consigne servira à la prochaine tentative")
+            return
+        raise TaskRestart(held[0])
+
+    def _restart_held(self) -> bool:
+        """TaskRestart: drop whatever the interrupted agent wrote as result, hand the task back."""
+        self._releasing = True
+        try:
+            tid, status = self._current
+            (self.lay.task_wt(tid) / results.RESULT_FILE).unlink(missing_ok=True)
+            self.lay.result_stash(tid).unlink(missing_ok=True)
+            self._hand_back(tid, status, "relancée par l'humain avec une consigne : tentative non comptée")
+        finally:
+            self._releasing = False
+        return True
+
+    def _notes(self) -> str:
+        try:
+            return self.lay.notes.read_text(encoding="utf-8")
+        except OSError:
+            return ""
+
+    @contextlib.contextmanager
+    def _finishing(self):
+        """Processing a result (checks, commit, merge): a first stop signal waits for its end."""
+        self._busy += 1
+        try:
+            yield
+        finally:
+            self._busy -= 1
+        if not self._busy and self._stop_signal:
+            raise Stopping(self._stop_signal)
+
+    def _checkpoint(self) -> None:
+        if self._stop_signal:
+            raise Stopping(self._stop_signal)
+
+    def _recover(self) -> None:
+        """Tasks this id still holds belong to a supervisor that died: resume from the agent's result when
+        there is one, hand the task back (no attempt spent) otherwise."""
+        s = self.bb.read()
+        held = [copy.deepcopy(t) for t in s["tasks"] if t["status"] in tasks.CLAIMED and t["claimed_by"] == self.agent_id]
+        audit = s.get("audit") or {}
+        if audit.get("status") == tasks.RUNNING and audit.get("claimed_by") == self.agent_id:
+            with file_lock(self.lay.merge_lock):
+                gitops.discard_changes(self.lay.integration_wt)
+                with self.bb.modify() as s2:
+                    tasks.hand_back_audit(s2, self.agent_id, "superviseur redémarré : audit rendu sans perdre d'essai")
+            self.log("audit de sécurité interrompu : rendu")
+        for t in held:
+            self._guarded(lambda t=t: self._resume(t))
+
+    def _resume(self, task: dict) -> bool:
+        tid, status = task["id"], task["status"]
+        self._current, self._task = (tid, status), task
+        wt = self.lay.task_wt(tid)
+        stash = self._stash_result(tid, wt / results.RESULT_FILE)
+        if not stash:
+            self._hand_back(tid, status, "superviseur redémarré : tâche rendue sans perdre d'essai")
+            return True
+        self._agent_log = self._last_agent_log(task)
+        self.log(f"{tid} : reprise du résultat de l'agent laissé par le superviseur précédent")
+        if status == tasks.IN_PROGRESS:
+            self._finish_work(task, wt, stash, timed_out=False)
+        else:
+            self._finish_review(task, wt, stash, timed_out=False)
+        return True
+
+    def _last_agent_log(self, task: dict) -> Path | None:
+        logs = sorted(self.lay.logs.glob(f"{task['id']}.{self.role.name}.a{task['attempt']}.*.log"))
+        return logs[-1] if logs else None
+
+    def _stash_result(self, tid: str, result_path: Path) -> Path | None:
+        """Move the agent's result out of the worktree (checks and formatters must not see it); None if there is none."""
+        stash = self.lay.result_stash(tid)
+        if result_path.exists():
+            stash.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(result_path, stash)
+        return stash if stash.exists() else None
+
+    def _hand_back(self, tid: str, status: str, note: str) -> None:
+        """Give a claimed task back as if it had not been claimed, keeping the agent's partial work."""
+        wt = self.lay.task_wt(tid)
+        if status == tasks.IN_PROGRESS:
+            if wt.exists():
+                gitops.commit_all(wt, f"{tid}: travail interrompu (arrêt du superviseur)")
+            self._undo_claim(tid, tasks.IN_PROGRESS, tasks.TODO, note)
+        elif status == tasks.REVIEWING:
+            if wt.exists():
+                gitops.discard_changes(wt)
+            self._undo_claim(tid, tasks.REVIEWING, tasks.TO_REVIEW, note)
+        self.log(f"{tid} : rendue ({note})")
+
+    def _release_held(self) -> None:
+        """Stopping: hand back the task held, unless the agent had finished (then resumed at restart)."""
+        self._releasing = True
+        held = self._current
+        if not held or held[1] not in tasks.CLAIMED:
+            return     # APPROVED: _merge undid its unfinished merge, the task stays APPROVED for any supervisor
+        tid, status = held
+        if self._stash_result(tid, self.lay.task_wt(tid) / results.RESULT_FILE):
+            self.log(f"{tid} : arrêt pendant le traitement du résultat ; {self.agent_id} le reprendra au redémarrage")
+            return
+        self._hand_back(tid, status, f"superviseur arrêté ({self._stop_signal}) : tâche rendue sans perdre d'essai")
 
     def _shell(self, command: str, cwd: Path) -> tuple[bool, str]:
         """Project commands (checks, format, post_worktree) run agent-written code: no secrets for them."""
@@ -138,33 +339,61 @@ class Supervisor:
         return ok
 
     def log(self, msg: str) -> None:
-        self._log(f"{time.strftime('%Y-%m-%d %H:%M:%S')} [{self.agent_id}] {msg}")
+        try:
+            self._log(f"{time.strftime('%Y-%m-%d %H:%M:%S')} [{self.agent_id}] {msg}")
+        except OSError:      # terminal gone (tmux session killed): logging must not stop the hand-back
+            pass
 
     # ---- loop -------------------------------------------------------------
 
     def run_forever(self, poll_s: float = 15) -> None:
-        self.log(f"démarré (rôle {self.role.name}, provider {self.role.provider})")
-        while True:
-            if tasks.goal_complete(self.bb.read()):
-                self.log("objectif terminé, arrêt")
-                return
-            if not self.run_once():
-                time.sleep(poll_s)   # also while the provider is paused: the pause is in the state
+        """Loop until the goal is complete, a stop signal, or `factory stop --after-task`."""
+        try:
+            self.start()
+            self.log(f"démarré (rôle {self.role.name}, provider {self.role.provider}, pid {os.getpid()})")
+            while True:
+                if self._presence and self._presence.stop_requested():
+                    self.log("arrêt demandé (`factory stop --after-task`)")
+                    return
+                if tasks.goal_complete(self.bb.read()):
+                    self.log("objectif terminé, arrêt")
+                    return
+                if self._presence:
+                    self._presence.update()
+                if not self.run_once():
+                    time.sleep(poll_s)   # also while the provider is paused: the pause is in the state
+        except Stopping as e:
+            self.log(f"arrêté ({e})")
+        finally:
+            self.close()
 
     def run_once(self) -> bool:
         """Process at most one unit of work. Returns False when there was nothing to do.
 
         A crash of the supervisor itself is recorded in errors/, the task it held is handed
         back (counted as an attempt, so a crash loop still ends in BLOCKED) and the loop goes on.
+        A stop signal hands the task back without counting it, then propagates `Stopping`.
         """
+        return self._guarded(self._run_once)
+
+    def _guarded(self, fn: Callable[[], bool]) -> bool:
         self._current, self._task, self._agent_log, self.crashed = None, None, None, False
         self.rate_limited = False
         try:
-            return self._run_once()
+            self._checkpoint()
+            return fn()
+        except Stopping:
+            self._release_held()
+            raise
+        except TaskRestart:
+            return self._restart_held()
         except Exception as e:  # noqa: BLE001 — the supervisor must survive its own bugs
             held = self._current is not None
             self._handle_crash(e)
             return held  # False when nothing was held: the caller sleeps instead of crash-looping
+        finally:
+            if self._presence:
+                self._presence.update(task=None, agent_pid=None, agent_start=None)
 
     def _handle_crash(self, exc: Exception) -> None:
         self.crashed = True
@@ -278,6 +507,7 @@ class Supervisor:
         stamp = time.strftime("%Y%m%dT%H%M%S")
         log_path = self.lay.logs / f"{task['id']}.{self.role.name}.a{task['attempt']}.{stamp}.log"
         self._agent_log = log_path
+        self._checkpoint()     # a stop asked while preparing: launch nothing
         with open(log_path, "w", encoding="utf-8") as log:
             log.write(f"$ {' '.join(cmd)}\n=== PROMPT ===\n{prompt}\n=== OUTPUT ===\n")
             log.flush()
@@ -286,13 +516,26 @@ class Supervisor:
                                         stderr=subprocess.STDOUT, text=True, start_new_session=True)
             except FileNotFoundError as e:
                 raise ProviderUnavailable(f"CLI introuvable : {cmd[0]}") from e
+            self._agent_running = True
+            if self._presence:   # lets a restarted supervisor kill this agent if we die without stopping it
+                self._presence.update(task=task["id"], agent_pid=proc.pid, agent_start=presence.process_start(proc.pid),
+                                      agent_since=presence.now_iso())
             try:
                 proc.communicate(prompt, timeout=(timeout_minutes or self.role.timeout_minutes) * 60)
                 return proc.returncode, False
             except subprocess.TimeoutExpired:
-                os.killpg(proc.pid, signal.SIGKILL)
-                proc.wait()
+                kill_group(proc)
                 return -9, True
+            except BaseException as e:
+                if isinstance(e, Stopping):
+                    self._releasing = True    # a further signal must not cut the kill below short
+                log.write(f"\n=== ARRÊT DU SUPERVISEUR ({self._stop_signal or 'erreur'}) : agent arrêté ===\n")
+                kill_group(proc, grace_s=AGENT_GRACE_S)
+                raise
+            finally:
+                self._agent_running = False
+                if self._presence:
+                    self._presence.update(agent_pid=None, agent_start=None)
 
     def _undo_claim(self, tid: str, expected: str, back: str, note: str = "CLI de l'agent indisponible") -> None:
         """Hand the task back as if it had not been claimed: no attempt, no review failure is counted."""
@@ -334,7 +577,8 @@ class Supervisor:
             self._block(tid, tasks.IN_PROGRESS, f"création du worktree impossible : {e}", "environment")
             return
         if created and self.cfg.post_worktree:
-            ok, out = self._shell(self.cfg.post_worktree, wt)
+            with self._finishing():      # an install cut short would be taken as done by the next attempt
+                ok, out = self._shell(self.cfg.post_worktree, wt)
             if not ok:
                 self._block(tid, tasks.IN_PROGRESS, f"post_worktree a échoué (environnement) :\n{out}", "environment")
                 return
@@ -343,22 +587,38 @@ class Supervisor:
 
         result_path = wt / results.RESULT_FILE
         result_path.unlink(missing_ok=True)
+        self.lay.result_stash(tid).unlink(missing_ok=True)   # left by an earlier holder of the task
         state = self.bb.read()
         prompt = prompts.doer_prompt(self.cfg, self.role, task, str(result_path), tasks.pipeline(state),
-                                     tasks.effective_protected(state, self.cfg.protected))
+                                     tasks.effective_protected(state, self.cfg.protected), self._notes())
         try:
             _, timed_out = self._run_agent(prompt, task, wt, result_path)
         except ProviderUnavailable as e:
             self._error("provider_unavailable", str(e))
             self._undo_claim(tid, tasks.IN_PROGRESS, tasks.TODO)
             raise SystemExit(f"[{self.agent_id}] {e}") from e
+        self._finish_work(task, wt, self._stash_result(tid, result_path) or self.lay.result_stash(tid), timed_out)
 
+    def _finish_work(self, task: dict, wt: Path, result_path: Path, timed_out: bool) -> None:
+        """Everything after the agent: validate, commit, check, submit. A stop signal waits for its end; if it
+        is forced, the result stays in its stash and the next start of this id resumes from it."""
+        with self._finishing():
+            try:
+                self._process_work(task, wt, result_path, timed_out)
+            except Stopping:
+                raise
+            except BaseException:
+                result_path.unlink(missing_ok=True)
+                raise
+            result_path.unlink(missing_ok=True)
+
+    def _process_work(self, task: dict, wt: Path, result_path: Path, timed_out: bool) -> None:
+        tid = task["id"]
         error, parsed = None, None
         try:
             parsed = results.parse_doer(task["kind"], results.load(result_path))
         except results.ResultError as e:
             error = str(e)
-        result_path.unlink(missing_ok=True)
         if error and not timed_out and self._hand_back_if_rate_limited(tid, tasks.IN_PROGRESS, tasks.TODO):
             gitops.commit_all(wt, f"{tid}: travail interrompu par la limite du fournisseur")
             return
@@ -482,12 +742,10 @@ class Supervisor:
         for i, raw in enumerate(commands, 1):
             cmd = raw.replace("{base}", self.cfg.integration_branch)
             self.log(f"{task['id']} : {label} `{cmd}`")
-            try:
-                p = subprocess.run(["bash", "-c", cmd], cwd=wt, env=env, capture_output=True, text=True,
-                                   timeout=timeout_minutes * 60)
-                ok, out, err = p.returncode == 0, p.stdout, p.stderr
-            except subprocess.TimeoutExpired:
-                ok, out, err = False, "", f"timeout après {timeout_minutes} min"
+            code, out, err = run_group(["bash", "-c", cmd], wt, env, timeout_minutes * 60)
+            ok = code == 0
+            if code is None:
+                err = f"{err}\ntimeout après {timeout_minutes} min"
             self.lay.logs.mkdir(parents=True, exist_ok=True)
             (self.lay.logs / f"{task['id']}.{self.role.name}.a{task['attempt']}.input{i}.log").write_text(
                 f"$ {cmd}\n=== STDOUT ===\n{out}\n=== STDERR ===\n{err}", encoding="utf-8")
@@ -509,23 +767,38 @@ class Supervisor:
             return
         result_path = wt / results.RESULT_FILE
         result_path.unlink(missing_ok=True)
+        self.lay.result_stash(tid).unlink(missing_ok=True)
         stat, diff = gitops.diff_since(wt, self.cfg.integration_branch)
         tool_inputs = self._review_inputs(task, wt)
         prompt = prompts.review_prompt(self.cfg, self.role, task, str(result_path), stat, diff,
-                                       tasks.pipeline(self.bb.read()), tool_inputs)
+                                       tasks.pipeline(self.bb.read()), tool_inputs, self._notes())
         try:
             _, timed_out = self._run_agent(prompt, task, wt, result_path)
         except ProviderUnavailable as e:
             self._error("provider_unavailable", str(e))
             self._undo_claim(tid, tasks.REVIEWING, tasks.TO_REVIEW)
             raise SystemExit(f"[{self.agent_id}] {e}") from e
+        self._finish_review(task, wt, self._stash_result(tid, result_path) or self.lay.result_stash(tid), timed_out)
 
+    def _finish_review(self, task: dict, wt: Path, result_path: Path, timed_out: bool) -> None:
+        """Everything after the reviewer agent (see _finish_work)."""
+        with self._finishing():
+            try:
+                self._process_review(task, wt, result_path, timed_out)
+            except Stopping:
+                raise
+            except BaseException:
+                result_path.unlink(missing_ok=True)
+                raise
+            result_path.unlink(missing_ok=True)
+
+    def _process_review(self, task: dict, wt: Path, result_path: Path, timed_out: bool) -> None:
+        tid = task["id"]
         error, review = None, None
         try:
             review = results.parse_review(results.load(result_path))
         except results.ResultError as e:
             error = str(e)
-        result_path.unlink(missing_ok=True)
         if error and not timed_out and self._hand_back_if_rate_limited(tid, tasks.REVIEWING, tasks.TO_REVIEW):
             gitops.discard_changes(wt)
             return
@@ -595,19 +868,23 @@ class Supervisor:
         with file_lock(self.lay.merge_lock):
             if not tasks.final_due(self.bb.read()):
                 return False
-            if time.monotonic() < self._integration_env_pause or not self._prepare_integration():
-                return False
-            cmd, integ = self.cfg.final_checks, self.lay.integration_wt
-            self.log(f"checks finaux : `{cmd}`")
-            ok, out = self._shell(cmd, integ)
-            gitops.remove_untracked(integ)
-            if not ok:
-                self._error("final_checks_failed", f"`{cmd}` :\n{out}")
-            with self.bb.modify() as s:
-                created = tasks.record_final(s, ok, out, cmd, self.cfg.max_attempts, self.agent_id)
-            self.log("checks finaux passés" if ok else
-                     f"checks finaux en échec : {'tâche ' + created + ' créée' if created else 'abandon, voir `factory status`'}")
-            return True
+            with self._finishing():
+                return self._final_checks_locked()
+
+    def _final_checks_locked(self) -> bool:
+        if time.monotonic() < self._integration_env_pause or not self._prepare_integration():
+            return False
+        cmd, integ = self.cfg.final_checks, self.lay.integration_wt
+        self.log(f"checks finaux : `{cmd}`")
+        ok, out = self._shell(cmd, integ)
+        gitops.remove_untracked(integ)
+        if not ok:
+            self._error("final_checks_failed", f"`{cmd}` :\n{out}")
+        with self.bb.modify() as s:
+            created = tasks.record_final(s, ok, out, cmd, self.cfg.max_attempts, self.agent_id)
+        self.log("checks finaux passés" if ok else
+                 f"checks finaux en échec : {'tâche ' + created + ' créée' if created else 'abandon, voir `factory status`'}")
+        return True
 
     # ---- final security audit ---------------------------------------------
 
@@ -628,7 +905,18 @@ class Supervisor:
         wt = self.lay.integration_wt
         try:
             with file_lock(self.lay.merge_lock):     # nothing merges while the audit reads the tree
-                return self._audit_in(wt, pseudo, audit, spec, docs)
+                try:
+                    return self._audit_in(wt, pseudo, audit, spec, docs)
+                except Stopping:
+                    self._releasing = True
+                    gitops.discard_changes(wt)       # still under the merge lock
+                    with self.bb.modify() as s:
+                        if (s.get("audit") or {}).get("status") == tasks.RUNNING:
+                            tasks.hand_back_audit(s, self.agent_id,
+                                                  f"superviseur arrêté ({self._stop_signal}) : audit rendu sans perdre d'essai")
+                    raise
+        except Stopping:
+            raise
         except Exception as e:  # noqa: BLE001 — hand the audit back (attempt spent), then the usual crash path
             with self.bb.modify() as s:
                 if (s.get("audit") or {}).get("status") == tasks.RUNNING:
@@ -728,34 +1016,44 @@ class Supervisor:
         return any([self._merge(tid) for tid in pending])
 
     def _merge(self, tid: str) -> bool:
-        with file_lock(self.lay.merge_lock):
+        with self._finishing(), file_lock(self.lay.merge_lock):
             if tasks.get(self.bb.read(), tid)["status"] != tasks.APPROVED:
                 return False
             task = tasks.get(self.bb.read(), tid)
             self._current, self._task = (tid, tasks.APPROVED), task
             integ = self.lay.integration_wt
             before = gitops.head(integ)
-            ok, info = gitops.merge_branch(integ, self.lay.task_branch(tid),
-                                           f"factory: merge {tid} — {task['desc'].splitlines()[0][:60]}")
-            if ok and not self._integration_green(task, before):
-                return True
+            recorded = []
+            try:
+                return self._merge_locked(tid, task, integ, before, recorded)
+            except BaseException:
+                if not recorded:       # interrupted (forced stop, crash): no unrecorded merge stays behind
+                    gitops.reset_to(integ, before)
+                raise
 
-            def finish(s: dict, t: dict) -> None:
-                if ok:
-                    t["merge_commit"] = info
-                    tasks.move(s, t, tasks.MERGED, self.agent_id, info[:12])
-                    if tasks.is_gate(t) and self.cfg.gate(t["kind"]) == "auto":
-                        tasks.advance(s, t, self.agent_id)
-                else:
-                    t["feedback"].append({"attempt": t["attempt"], "by": self.agent_id,
-                                          "reason": f"conflit de merge avec l'intégration :\n{info[-2000:]}"})
-                    tasks.move(s, t, tasks.BLOCKED, self.agent_id, "conflit de merge")
-
-            if not ok:
-                self._error("merge_conflict", info[-4000:])
-            merged = self._apply(tid, tasks.APPROVED, finish) and ok
-            self._current = None
-            if merged and not self.cfg.keep_merged_worktrees:
-                self._drop_worktree(tid)
-            self.log(f"{tid} : {'mergée ' + info[:12] if ok else 'BLOCKED (conflit de merge)'}")
+    def _merge_locked(self, tid: str, task: dict, integ: Path, before: str, recorded: list) -> bool:
+        ok, info = gitops.merge_branch(integ, self.lay.task_branch(tid),
+                                       f"factory: merge {tid} — {task['desc'].splitlines()[0][:60]}")
+        if ok and not self._integration_green(task, before):
             return True
+
+        def finish(s: dict, t: dict) -> None:
+            recorded.append(True)
+            if ok:
+                t["merge_commit"] = info
+                tasks.move(s, t, tasks.MERGED, self.agent_id, info[:12])
+                if tasks.is_gate(t) and self.cfg.gate(t["kind"]) == "auto":
+                    tasks.advance(s, t, self.agent_id)
+            else:
+                t["feedback"].append({"attempt": t["attempt"], "by": self.agent_id,
+                                      "reason": f"conflit de merge avec l'intégration :\n{info[-2000:]}"})
+                tasks.move(s, t, tasks.BLOCKED, self.agent_id, "conflit de merge")
+
+        if not ok:
+            self._error("merge_conflict", info[-4000:])
+        merged = self._apply(tid, tasks.APPROVED, finish) and ok
+        self._current = None
+        if merged and not self.cfg.keep_merged_worktrees:
+            self._drop_worktree(tid)
+        self.log(f"{tid} : {'mergée ' + info[:12] if ok else 'BLOCKED (conflit de merge)'}")
+        return True

@@ -1,18 +1,20 @@
-"""Command line: `factory init|status|errors|findings|followup|audit|agent|up|proceed|revise|recheck|unblock|clean|validate`."""
+"""Command line: `factory init|status|errors|findings|followup|audit|agent|up|stop|proceed|revise|recheck|unblock|release|resume|note|unpause|clean|validate`."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
-from factory import config, envfile, errors, gitops, project, tasks
+from factory import config, envfile, errors, gitops, presence, project, results, tasks
 from factory.layout import Layout
 from factory.state import Blackboard
-from factory.supervisor import Supervisor
+from factory.supervisor import STOP_SIGNALS, Stopping, Supervisor
 
 
 def _root(arg: str | None) -> Path:
@@ -43,37 +45,118 @@ def cmd_status(a: argparse.Namespace) -> int:
 
 
 def cmd_agent(a: argparse.Namespace) -> int:
-    sup = Supervisor(_root(a.root), a.role, a.id or f"{a.role}-1")
-    if a.once:
-        did = sup.run_once()
+    agent_id = presence.check_id(a.id or f"{a.role}-1")
+    sup = Supervisor(_root(a.root), a.role, agent_id)
+    try:
+        if not a.once:
+            sup.run_forever(poll_s=a.poll)
+            return 0
+        try:
+            sup.start()
+            did = sup.run_once()
+        except Stopping:
+            return 130
         return 4 if sup.crashed else 5 if sup.rate_limited else (0 if did else 3)
-    sup.run_forever(poll_s=a.poll)
-    return 0
+    except presence.AlreadyRunning as e:
+        print(f"erreur : {e}", file=sys.stderr)
+        return 2
+    finally:
+        sup.close()
+
+
+def _parse_roles(spec: str, known: dict) -> dict[str, int]:
+    """`coder=2,reviewer=1` → {"coder": 2, "reviewer": 1}; a role without a count takes the [pool] one (or 1)."""
+    out: dict[str, int] = {}
+    for part in filter(None, (p.strip() for p in spec.split(","))):
+        role, _, n = part.partition("=")
+        role = role.strip()
+        if role not in known:
+            raise ValueError(f"rôle inconnu : {role} (connus : {', '.join(known)})")
+        try:
+            out[role] = int(n) if n.strip() else 0
+        except ValueError:
+            raise ValueError(f"nombre invalide pour {role} : {n!r}") from None
+    return out
 
 
 def cmd_up(a: argparse.Namespace) -> int:
     root = _root(a.root)
-    cfg = config.load(Layout(root).config)
+    lay = Layout(root)
+    cfg = config.load(lay.config)
+    pool = dict(cfg.pool)
+    if a.roles:
+        pool = {r: n or pool.get(r) or 1 for r, n in _parse_roles(a.roles, cfg.roles).items()}
     pkg_parent = str(Path(__file__).resolve().parent.parent)
     # PYTHONUNBUFFERED: through a pipe (`factory up | tee up.log`) Python would hold the supervisors'
     # messages in its buffer for hours.
     env = os.environ | {"PYTHONPATH": os.pathsep.join(filter(None, [pkg_parent, os.environ.get("PYTHONPATH")])),
                         "PYTHONUNBUFFERED": "1"}
     procs = []
-    for role, n in cfg.pool.items():
+    for role, n in pool.items():
         for i in range(1, n + 1):
-            cmd = [sys.executable, "-m", "factory", "--root", str(root), "agent", role, "--id", f"{role}-{i}"]
-            procs.append(subprocess.Popen(cmd, env=env))
-    print(f"{len(procs)} superviseurs lancés. Ctrl-C pour arrêter. Suivi : `factory status`.", flush=True)
+            agent_id = f"{role}-{i}"
+            if presence.is_alive(lay.agents, agent_id):
+                print(f"{agent_id} tourne déjà : ignoré", flush=True)
+                continue
+            cmd = [sys.executable, "-m", "factory", "--root", str(root), "agent", role, "--id", agent_id]
+            # own session: a Ctrl-C or the SIGHUP of a closed terminal reaches `up` only, which forwards one
+            # SIGTERM to each supervisor (a second signal would cut short the result it is processing)
+            procs.append(subprocess.Popen(cmd, env=env, start_new_session=True))
+    if not procs:
+        print("Aucun superviseur à lancer. Suivi : `factory status`.")
+        return 0
+    stops = []
+
+    def forward(signum: int, frame: object) -> None:
+        stops.append(signum)
+        if len(stops) == 1:
+            print("\nArrêt : agents en cours coupés, tâches rendues sans perdre d'essai ; un résultat en cours de "
+                  "traitement est d'abord terminé (Ctrl-C à nouveau pour l'interrompre).", flush=True)
+        for p in procs:
+            if p.poll() is None:
+                p.send_signal(signal.SIGTERM)
+
+    old = {sig: signal.signal(sig, forward) for sig in STOP_SIGNALS}
+    print(f"{len(procs)} superviseur(s) lancé(s). Ctrl-C ou `factory stop` pour arrêter. Suivi : `factory status`.",
+          flush=True)
     try:
         codes = [p.wait() for p in procs]
-    except KeyboardInterrupt:
-        for p in procs:
-            p.terminate()
-        for p in procs:
-            p.wait()
-        return 130
-    return max(codes, default=0)
+    finally:
+        for sig, h in old.items():
+            signal.signal(sig, h)
+    return 130 if stops else max(codes, default=0)
+
+
+def cmd_stop(a: argparse.Namespace) -> int:
+    lay = Layout(_root(a.root))
+    targets = [r for r in presence.records(lay.agents) if r["alive"]
+               and (not a.id or r["id"] in a.id) and (not a.role or r["role"] in a.role)]
+    if not targets:
+        print("Aucun superviseur actif ne correspond.")
+        return 0
+    if a.after_task:
+        for r in targets:
+            presence.request_stop(lay.agents, r["id"])
+        print(f"{', '.join(r['id'] for r in targets)} s'arrêteront après leur tâche en cours.")
+        return 0
+    for r in targets:
+        try:
+            os.kill(r["pid"], signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    print(f"Arrêt demandé : {', '.join(r['id'] for r in targets)} (agents coupés, tâches rendues sans perdre d'essai)",
+          flush=True)
+    deadline = time.monotonic() + a.wait
+    left = targets
+    while left and time.monotonic() < deadline:
+        time.sleep(0.5)
+        left = [r for r in left if presence.is_alive(lay.agents, r["id"])]
+    if left:
+        print(f"Encore actifs après {a.wait:g} s (traitement d'un résultat en cours, il se termine) : "
+              f"{', '.join(r['id'] for r in left)}. Relancez `factory stop` pour l'interrompre.")
+        return 1
+    print("Arrêtés.")
+    return 0
 
 
 def cmd_errors(a: argparse.Namespace) -> int:
@@ -177,6 +260,62 @@ def cmd_unblock(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_release(a: argparse.Namespace) -> int:
+    for line in project.release(_root(a.root), a.task_id, a.to, a.note or "", a.fresh_worktree, a.drop_result):
+        print(line)
+    return 0
+
+
+def _role_of(lay: Layout, cfg: config.Config, agent_id: str) -> str:
+    """Role of a (dead) supervisor: from its registry entry, else from its id (`coder-2` → coder)."""
+    for r in presence.records(lay.agents):
+        if r["id"] == agent_id and r.get("role") in cfg.roles:
+            return r["role"]
+    guess = agent_id.rsplit("-", 1)[0]
+    if guess in cfg.roles:
+        return guess
+    raise ValueError(f"rôle de {agent_id} inconnu : préciser --role")
+
+
+def cmd_resume(a: argparse.Namespace) -> int:
+    """Process the result a dead supervisor's agent wrote, as that supervisor would on restart."""
+    project.require_human()
+    root = _root(a.root)
+    lay = Layout(root)
+    cfg = config.load(lay.config)
+    t = tasks.get(Blackboard(lay.state).read(), a.task_id)
+    holder = t["claimed_by"]
+    if t["status"] not in tasks.CLAIMED or not holder:
+        raise project.ProjectError(f"{a.task_id} est {t['status']} : aucun résultat d'agent en attente")
+    if presence.is_alive(lay.agents, holder):
+        raise project.ProjectError(f"{holder} tourne : il traitera lui-même le résultat de {a.task_id}")
+    if not ((lay.task_wt(a.task_id) / results.RESULT_FILE).exists() or lay.result_stash(a.task_id).exists()):
+        raise project.ProjectError(f"aucun résultat écrit pour {a.task_id} : `factory release {a.task_id}` la rend")
+    sup = Supervisor(root, a.role or _role_of(lay, cfg, holder), holder)
+    print(f"Reprise en tant que {holder} (ses autres tâches éventuelles sont reprises ou rendues aussi)…", flush=True)
+    try:
+        sup.start()
+    except Stopping:
+        return 130
+    finally:
+        sup.close()
+    t = tasks.get(Blackboard(lay.state).read(), a.task_id)
+    print(f"{a.task_id} : {t['status']} (tentative {t['attempt']})")
+    return 0
+
+
+def cmd_note(a: argparse.Namespace) -> int:
+    for line in project.note(_root(a.root), a.task_ids, a.message, a.all_pending, a.global_, a.restart):
+        print(line)
+    return 0
+
+
+def cmd_unpause(a: argparse.Namespace) -> int:
+    lifted = project.unpause(_root(a.root), a.providers)
+    print(f"Pause levée : {', '.join(lifted)}" if lifted else "Aucun provider en pause.")
+    return 0
+
+
 def cmd_clean(a: argparse.Namespace) -> int:
     for line in project.clean(_root(a.root), integration=a.integration, force=a.force):
         print(line)
@@ -240,8 +379,18 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--poll", type=float, default=15, help="intervalle d'attente en secondes")
     s.set_defaults(fn=cmd_agent)
 
-    s = sub.add_parser("up", help="lancer tous les superviseurs du [pool]")
+    s = sub.add_parser("up", help="lancer les superviseurs du [pool] qui ne tournent pas déjà")
+    s.add_argument("--roles", help="seulement ces rôles, avec leur nombre : `coder=2,reviewer=1` "
+                                   "(sans nombre : celui du [pool])")
     s.set_defaults(fn=cmd_up)
+
+    s = sub.add_parser("stop", help="arrêter proprement des superviseurs (défaut : tous)")
+    s.add_argument("--role", nargs="+", help="seulement ces rôles")
+    s.add_argument("--id", nargs="+", help="seulement ces identifiants")
+    s.add_argument("--after-task", action="store_true",
+                   help="laisser finir la tâche en cours (sinon l'agent est coupé et la tâche rendue sans perdre d'essai)")
+    s.add_argument("--wait", type=float, default=60, help="secondes d'attente de l'arrêt (défaut 60)")
+    s.set_defaults(fn=cmd_stop)
 
     s = sub.add_parser("proceed", help="barrière humaine : valider une phase ou un plan mergé (ou `audit` : l'audit trié)")
     s.add_argument("task_id")
@@ -263,6 +412,38 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--note", required=True)
     s.set_defaults(fn=cmd_unblock)
 
+    s = sub.add_parser("release", help="rendre une tâche sans compter sa tentative (cause extérieure à la tâche)")
+    s.add_argument("task_id")
+    s.add_argument("--to", choices=sorted(project.TARGETS),
+                   help="pour une tâche BLOCKED : work (défaut, TODO), review (le travail soumis est relu à nouveau), "
+                        "approved (toutes les revues avaient approuvé : le merge est retenté)")
+    s.add_argument("--note", help="consigne pour l'agent suivant")
+    s.add_argument("--fresh-worktree", action="store_true",
+                   help="supprimer le worktree (branche gardée) : recréé avec post_worktree à la prochaine tentative "
+                        "(automatique après un échec de post_worktree)")
+    s.add_argument("--drop-result", action="store_true", help="jeter le résultat que l'agent a déjà écrit")
+    s.set_defaults(fn=cmd_release)
+
+    s = sub.add_parser("resume", help="traiter le résultat écrit par l'agent d'un superviseur mort")
+    s.add_argument("task_id")
+    s.add_argument("--role", help="rôle du superviseur mort (défaut : son entrée du registre, ou son identifiant)")
+    s.set_defaults(fn=cmd_resume)
+
+    s = sub.add_parser("note", help="donner une consigne humaine à des tâches, ou à tout le run")
+    s.add_argument("task_ids", nargs="*", metavar="TÂCHE")
+    s.add_argument("-m", "--message", required=True, help="la consigne")
+    s.add_argument("--all-pending", action="store_true", help="toutes les tâches ni approuvées ni mergées")
+    s.add_argument("--global", dest="global_", action="store_true",
+                   help="dans .factory/notes.md : chaque prompt la reçoit, tâches futures comprises")
+    s.add_argument("--restart", action="store_true",
+                   help="couper l'agent qui travaille sur ces tâches pour qu'il reparte avec la consigne "
+                        "(tentative non comptée)")
+    s.set_defaults(fn=cmd_note)
+
+    s = sub.add_parser("unpause", help="lever la pause d'un provider avant sa reprise annoncée (défaut : toutes)")
+    s.add_argument("providers", nargs="*")
+    s.set_defaults(fn=cmd_unpause)
+
     s = sub.add_parser("clean", help="fin de run : supprimer worktrees et branches, archiver .factory/")
     s.add_argument("--integration", action="store_true",
                    help="supprimer aussi la branche d'intégration (seulement si mergée dans la branche courante)")
@@ -279,6 +460,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.fn(args)
-    except (config.ConfigError, envfile.EnvFileError, project.ProjectError, gitops.GitError, tasks.TransitionError, KeyError, ValueError) as e:
+    except (config.ConfigError, envfile.EnvFileError, project.ProjectError, gitops.GitError, tasks.TransitionError,
+            presence.AlreadyRunning, KeyError, ValueError) as e:
         print(f"erreur : {e}", file=sys.stderr)
         return 2

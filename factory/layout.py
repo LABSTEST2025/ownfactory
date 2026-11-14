@@ -39,6 +39,21 @@ class Layout:
         return self.dir / "errors"
 
     @property
+    def notes(self) -> Path:
+        """Standing human instructions (`factory note --global`), put in every doer and reviewer prompt."""
+        return self.dir / "notes.md"
+
+    @property
+    def agents(self) -> Path:
+        """Registry of running supervisors (see presence.py)."""
+        return self.dir / "agents"
+
+    def result_stash(self, task_id: str) -> Path:
+        """An agent's result, moved out of the worktree while the supervisor processes it: kept there if
+        the supervisor stops midway, so that it resumes from it instead of running the agent again."""
+        return self.dir / "results" / task_id / ".factory-result.json"
+
+    @property
     def worktrees(self) -> Path:
         return self.dir / "worktrees"
 

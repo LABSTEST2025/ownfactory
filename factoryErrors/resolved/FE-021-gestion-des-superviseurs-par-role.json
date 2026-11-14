@@ -1,7 +1,7 @@
 {
   "id": "FE-021",
   "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13",
-  "status": "open",
+  "status": "fixed",
   "severity": "medium",
   "component": "factory/cli.py (cmd_up, cmd_agent)",
   "observed_at": "2026-11-13T21:30Z",
@@ -14,5 +14,6 @@
   "impact": "Erreurs de manipulation (tuer le mauvais processus, orphelins FE-003, doublons d'id qui se disputent les mêmes tâches) ; arrêt ou montée en charge impossible sans interrompre un agent.",
   "workaround": "pkill -f 'agent coder --id coder-N$' puis killpg de l'agent, tâches rendues à la main (FE-020).",
   "proposed_fix": "Fichier de présence par superviseur (.factory/agents/<id>.pid + battement, cf. FE-018) ; `factory up --roles coder=2,reviewer=1` ; `factory stop [--role R | --id X] [--after-task]` (arrêt propre : finir ou rendre la tâche) ; refus de démarrer un id déjà vivant ; `factory status` liste les superviseurs et leur activité.",
-  "fixed_in": null
+  "fixed_in": "software-factory (commit de ce correctif)",
+  "fix": "Registre .factory/agents/<id>.json + verrou <id>.lock (libéré par le noyau à la mort) : un id déjà vivant refuse de démarrer ; `factory up` saute les ids vivants et accepte `--roles coder=2,reviewer=1` ; `factory stop [--role R…|--id X…] [--after-task] [--wait S]` ; `factory status` liste les superviseurs (et ceux morts sans s'arrêter) et marque les tâches détenues par un superviseur absent. Tests : tests/test_supervisors.py."
 }

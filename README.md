@@ -27,11 +27,17 @@ git add GOAL.md && git commit -m "goal"
 
 factory init --goal GOAL.md      # fige la config dans .factory/, crée la branche d'intégration et la 1re tâche
                                  #   --phases prd,architecture : seulement ces phases ; --phases none : directement le plan
-factory up                       # lance les superviseurs du [pool] (ou `factory agent <rôle>` par terminal)
+factory up [--roles coder=2,reviewer=1]  # lance les superviseurs du [pool] qui ne tournent pas déjà
+                                 #   (ou `factory agent <rôle> --id <id>` par terminal)
+factory stop [--role R…|--id X…] [--after-task]  # arrêt propre (agent coupé, tâche rendue sans perdre d'essai)
 factory status                   # suivi
 factory proceed <phase|P1>       # barrière humaine : valider une phase ou le plan, lancer l'étape suivante
 factory revise <phase|P1> --note "…"  # barrière humaine : faire retoucher au lieu de valider
-factory unblock <tâche> --note "…"  # remettre une tâche BLOCKED en TODO
+factory unblock <tâche> --note "…"  # remettre une tâche BLOCKED en TODO (tentatives remises à zéro)
+factory release <tâche> [--to work|review|approved]  # rendre une tâche sans compter sa tentative (cause extérieure)
+factory resume <tâche>           # traiter le résultat écrit par l'agent d'un superviseur mort
+factory note <tâche…>|--all-pending|--global -m "…" [--restart]  # consigne humaine
+factory unpause [provider…]      # lever la pause d'un provider avant sa reprise annoncée
 factory recheck                  # relancer les checks finaux après les avoir corrigés à la main
 factory errors [-v] [--family projet|agent|environnement|factory] [--task …]  # incidents à corriger
 factory clean [--integration] [--force]   # fin de run : worktrees, branches, archive
@@ -281,6 +287,45 @@ plafonnée à 12 h), ou `rate_limit_pause_minutes` si elle n'en annonce pas ; `f
 Un seul incident est donc enregistré par limite atteinte ; `factory errors` regroupe de toute façon
 les répétitions consécutives (`-v` les détaille). `factory agent --once` sort alors avec le code 5.
 Le log complet de chaque appel d'agent est dans `.factory/logs/`.
+
+### Démarrer, arrêter, reprendre
+
+Un superviseur par identifiant : `.factory/agents/<id>.json` le décrit (tâche, pid de l'agent) tant qu'il
+tient le verrou `<id>.lock`, libéré par le noyau à sa mort. Un second `factory agent … --id coder-1` est
+refusé ; `factory up` ne lance que les identifiants absents (relancer un superviseur mort, ou en ajouter
+avec `--roles coder=3`). `factory status` liste les superviseurs, et signale ceux morts sans s'arrêter.
+
+- **Arrêt** (Ctrl-C, SIGTERM, SIGHUP d'un terminal ou d'une session tmux fermés, `factory stop`) : l'agent en
+  cours et tout son groupe de processus sont arrêtés, la tâche est rendue sans compter d'essai (son travail
+  partiel est commité dans sa branche). Si l'agent avait fini, le traitement de son résultat (checks, revue,
+  merge) se termine d'abord ; un second signal l'interrompt, le résultat est alors gardé pour la reprise.
+  `factory stop --after-task` laisse finir la tâche en cours.
+- **Reprise** : au démarrage, un superviseur arrête l'agent qu'un prédécesseur du même identifiant a laissé
+  tourner (mort par `kill -9`, machine saturée…), puis traite le résultat qu'il a écrit, ou rend la tâche.
+  Sans redémarrage de cet identifiant, le bail (`lease_minutes`) rend la tâche.
+- Checks, outils de revue et `post_worktree` tournent eux aussi dans leur propre groupe de processus :
+  un timeout ou un arrêt tue aussi leurs enfants (serveurs, navigateurs).
+
+### Interventions humaines
+
+Aucune ne demande d'éditer `.factory/state.json` ; chacune est journalisée (`by: human`) dans les événements.
+
+- `factory release <tâche>` : une tâche a échoué pour une cause qui n'est pas la sienne (machine saturée, npm
+  tué, superviseur mort). IN_PROGRESS → TODO et REVIEWING → TO_REVIEW, refusé tant que son superviseur tourne
+  (`factory stop` la rend lui-même). Une tâche BLOCKED repart en TODO (`--to work`), en revue de son travail
+  déjà soumis (`--to review`, après des revues invalides par exemple) ou en APPROVED (`--to approved` : toutes
+  les revues de la tentative avaient approuvé, le merge est retenté). La tentative en cours n'est pas comptée.
+  Après un échec de `post_worktree`, le worktree est supprimé (branche gardée) pour être recréé et réinstallé ;
+  `--fresh-worktree` le force.
+- `factory resume <tâche>` : l'agent d'un superviseur mort a écrit son résultat ; la commande le traite
+  (checks, soumission en revue) comme le ferait ce superviseur à son redémarrage. `release` refuse de jeter
+  ce résultat sans `--drop-result`.
+- `factory note` : une consigne pour des tâches précises ou toutes celles en attente (`--all-pending`), lue
+  par l'agent et les reviewers comme une instruction impérative. `--global` l'écrit dans `.factory/notes.md`,
+  ajouté à chaque prompt du run, tâches futures comprises (le fichier peut aussi être édité à la main).
+  `--restart` coupe l'agent en cours sur ces tâches (SIGUSR1 à son superviseur) : il repart aussitôt avec la
+  consigne, sans compter la tentative interrompue.
+- `factory unpause [provider…]` : crédits rechargés ou abonnement changé avant la reprise annoncée.
 
 ## Fonctionnement
 

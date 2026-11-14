@@ -1,7 +1,7 @@
 {
   "id": "FE-023",
   "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13",
-  "status": "workaround",
+  "status": "fixed",
   "severity": "medium",
   "component": "factory/cli.py, factory/prompts.py (_feedback)",
   "observed_at": "2026-11-14T08:00Z",
@@ -14,5 +14,6 @@
   "impact": "L'humain ne peut pas corriger le tir d'une tâche sans manipuler l'état ; une consigne transverse (« toutes les specs importent urls depuis ./ports ») n'atteint pas les tâches futures.",
   "workaround": "Entrée feedback ajoutée à la main (by=humain), reprise par _feedback au prochain appel.",
   "proposed_fix": "`factory note <tâche|--all-pending> \"…\"` : ajoute une consigne lue au prochain appel (doer et reviewer) ; pour une tâche IN_PROGRESS, option `--restart` qui rend la tâche sans compter la tentative (FE-020). Consignes globales dans un fichier `.factory/notes.md` injecté dans tous les prompts code.",
-  "fixed_in": null
+  "fixed_in": "software-factory (commit de ce correctif)",
+  "fix": "`factory note <tâche…>|--all-pending|--global -m \"…\" [--restart]` : consigne ajoutée au feedback (kind: note, rendue « Instruction from the human — binding » au doer et aux reviewers) ; `--global` dans .factory/notes.md, injecté dans tous les prompts doer/reviewer ; `--restart` envoie SIGUSR1 au superviseur qui coupe l'agent et rend la tâche sans compter la tentative, puis continue. Tests : tests/test_human_commands.py."
 }

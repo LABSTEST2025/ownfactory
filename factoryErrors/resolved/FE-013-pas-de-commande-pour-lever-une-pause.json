@@ -1,7 +1,7 @@
 {
   "id": "FE-013",
   "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13",
-  "status": "open",
+  "status": "fixed",
   "severity": "low",
   "component": "factory/cli.py, factory/tasks.py (provider_pauses)",
   "observed_at": "2026-11-13T14:45Z",
@@ -14,5 +14,6 @@
   "impact": "Run arrêté inutilement jusqu'à 12 h, ou édition à la main de .factory/state.json (risquée, hors verrou).",
   "workaround": "Vider provider_pauses dans .factory/state.json quand aucun superviseur n'écrit (sous flock .factory/state.lock).",
   "proposed_fix": "Commande `factory resume [<provider>]` : retire la pause sous le verrou de l'état et la journalise dans events ; sans argument, lève toutes les pauses. `factory status` la cite dans la ligne ⏸.",
-  "fixed_in": null
+  "fixed_in": "software-factory (commit de ce correctif)",
+  "fix": "`factory unpause [provider…]` (nommée ainsi : `resume` sert à FE-020) lève les pauses sous le verrou de l'état et les journalise ; la ligne ⏸ de `factory status` la cite. Tests : tests/test_human_commands.py."
 }

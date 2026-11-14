@@ -19,6 +19,7 @@ FAKE_MINOR=1 : approving reviewers add one minor finding (except on followup-N t
 - security audit (FACTORY_TASK_KIND=security-audit): writes findings.json (high + needs_validation + rejected)
   and REPORT.md in the output directory named in the prompt; FAKE_AUDIT_BAD=1 writes no findings.json,
   FAKE_AUDIT_TAMPER=1 also edits a tracked file.
+FAKE_SLEEP=<seconds> makes every role wait that long before working (to stop or kill its supervisor meanwhile).
 FAKE_PROMPT_DIR=<dir> saves (with the argv and the environment variable names) each prompt as <dir>/<task-id>.<role>.txt.
 """
 
@@ -26,6 +27,7 @@ import json
 import re
 import os
 import sys
+import time
 from pathlib import Path
 
 prompt = sys.stdin.read()
@@ -43,6 +45,8 @@ if os.environ.get("FAKE_PROMPT_DIR"):
     Path(os.environ["FAKE_PROMPT_DIR"], f"{task_id}.{role}.txt").write_text(prompt)
     Path(os.environ["FAKE_PROMPT_DIR"], f"{task_id}.{role}.argv").write_text("\n".join(sys.argv[1:]))
     Path(os.environ["FAKE_PROMPT_DIR"], f"{task_id}.{role}.env").write_text("\n".join(sorted(os.environ)))
+if os.environ.get("FAKE_SLEEP"):      # after saving the prompt: a test can read it while the agent runs
+    time.sleep(float(os.environ["FAKE_SLEEP"]))
 attempt = int(os.environ["FACTORY_ATTEMPT"])
 result = Path(os.environ["FACTORY_RESULT_FILE"])
 

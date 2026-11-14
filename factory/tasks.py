@@ -35,7 +35,9 @@ ALLOWED = {
     (APPROVED, MERGED),         # supervisor merged into integration
     (APPROVED, BLOCKED),        # merge conflict
     (APPROVED, TODO),           # merged work broke the integration checks: merge undone, back to the doer
-    (BLOCKED, TODO),            # human unblock
+    (BLOCKED, TODO),            # human unblock / release
+    (BLOCKED, TO_REVIEW),       # human release: the submitted work is reviewed again (only through `release`)
+    (BLOCKED, APPROVED),        # human release: approved work blocked at merge, merge retried (only through `release`)
     (MERGED, TODO),             # human asks for a revision at a gate (only through `revise`)
 }
 CLAIMED = (IN_PROGRESS, REVIEWING)
@@ -244,6 +246,49 @@ def invalid_review(state: dict, task: dict, actor: str, reason: str, max_attempt
         move(state, task, BLOCKED, actor, f"revue invalide {task['review_failures']} fois : {reason[:200]}")
     else:
         move(state, task, TO_REVIEW, actor, f"revue invalide : {reason[:200]}")
+
+
+def release(state: dict, task: dict, to: str | None, actor: str, chains: dict[str, tuple[str, ...]],
+            note: str = "") -> str:
+    """Human: give a task back without counting the attempt it is in (its cause was not the task's).
+    IN_PROGRESS → TODO, REVIEWING → TO_REVIEW, BLOCKED → TODO, TO_REVIEW (work kept) or APPROVED (if every
+    review of this attempt had approved). Returns the new status."""
+    st = task["status"]
+    default = {IN_PROGRESS: TODO, REVIEWING: TO_REVIEW, BLOCKED: TODO}
+    if st not in default:
+        raise TransitionError(f"{task['id']} est {st} : seules les tâches IN_PROGRESS, REVIEWING ou BLOCKED se rendent")
+    to = to or default[st]
+    if st != BLOCKED and to != default[st]:
+        raise TransitionError(f"{task['id']} est {st} : elle ne peut être rendue qu'en {default[st]}")
+    if to == TO_REVIEW and st == BLOCKED and not task.get("summary"):
+        raise TransitionError(f"{task['id']} n'a jamais été soumise en revue : rien à relire")
+    if to == APPROVED:
+        approved = [r for r in task.get("reviews") or [] if r.get("attempt") == task["attempt"]]
+        if not approved or next_reviewer(task, chains) is not None:
+            raise TransitionError(f"{task['id']} : toutes les revues de la tentative {task['attempt']} n'ont pas approuvé")
+    if to == TODO:
+        task["attempt"] = max(0, task["attempt"] - 1)
+    if st == BLOCKED:
+        task["review_failures"] = 0
+    if note:
+        task["feedback"].append({"attempt": task["attempt"], "by": actor, "reason": note, "kind": "note"})
+    move(state, task, to, actor, f"rendue sans compter d'essai{' : ' + note[:150] if note else ''}")
+    return to
+
+
+def add_note(state: dict, task: dict, actor: str, note: str) -> None:
+    """Human instruction for a task not merged yet: read by its next doer and reviewers."""
+    if task["status"] in (MERGED, APPROVED):
+        raise TransitionError(f"{task['id']} est {task['status']} : plus d'agent à qui la donner "
+                              "(`factory revise` à une barrière, ou `factory followup`)")
+    task["feedback"].append({"attempt": task["attempt"], "by": actor, "reason": note, "kind": "note", "at": now_iso()})
+    state["events"].append({"at": now_iso(), "task": task["id"], "from": task["status"], "to": task["status"],
+                            "by": actor, "note": f"consigne : {note[:150]}"})
+
+
+def pending_tasks(state: dict) -> list[dict]:
+    """Tasks an agent will still work on or review."""
+    return [t for t in state["tasks"] if t["status"] not in (MERGED, APPROVED)]
 
 
 def release_expired(state: dict, lease_minutes: int, now: datetime | None = None) -> list[str]:
@@ -665,6 +710,22 @@ def provider_paused_until(state: dict, provider: str, now: datetime | None = Non
         return None
     until_dt = datetime.fromisoformat(until)
     return until_dt if until_dt > (now or datetime.now(timezone.utc)) else None
+
+
+def lift_pauses(state: dict, providers: list[str] | None, actor: str) -> list[str]:
+    """Human: end provider pauses before their reset (all of them when `providers` is empty). Returns those lifted."""
+    pauses = state.get("provider_pauses") or {}
+    active = active_pauses(state)
+    unknown = [p for p in providers or [] if p not in active]
+    if unknown:
+        raise TransitionError(f"aucune pause en cours pour : {', '.join(unknown)} "
+                              f"(en pause : {', '.join(active) or 'aucun'})")
+    lifted = list(providers or active)
+    for p in lifted:
+        state["events"].append({"at": now_iso(), "task": None, "from": None, "to": None, "by": actor,
+                                "note": f"pause du provider {p} levée (prévue jusqu'à {pauses[p]})"})
+        del pauses[p]
+    return lifted
 
 
 def active_pauses(state: dict, now: datetime | None = None) -> dict[str, datetime]:
