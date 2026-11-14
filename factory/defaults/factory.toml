@@ -151,6 +151,15 @@ resume_args = ["--continue"]
 command = ["codex", "exec", "--sandbox", "workspace-write", "-"]
 env_allow = ["OPENAI_*", "CODEX_*"]
 
+# opencode (V2) : ni option de skill ni option de permission ; `adapter = "opencode"` génère la configuration
+# de chaque rôle (agent factory-<rôle>, skills du rôle, .env et `question` refusés) et ajoute `--standalone
+# --agent factory-<rôle>`. Un provider par modèle (ou par rôle) : -m <fournisseur>/<modèle>.
+# [providers.opencode]
+# command = ["opencode", "run", "--auto", "-m", "openrouter/deepseek/deepseek-v4.1-flash-1017"]
+# env_allow = ["OPENCODE_*", "OPENROUTER_*"]
+# adapter = "opencode"
+# resume_args = ["--continue"]
+
 # kind     : "doer" (produit) ou "reviewer" (juge)
 # works_on : types de tâches traités (les phases déclarées, "plan", "code")
 # skills   : dossiers de skills (chacun avec un SKILL.md), relatifs à ce fichier. Optionnel.

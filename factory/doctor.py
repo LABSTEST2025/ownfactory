@@ -220,6 +220,9 @@ def check_providers(cfg: config.Config, do_probe: bool) -> list[Finding]:
             out.append(Finding(FAIL, "providers", f"{provider}{who} : CLI `{program}` introuvable"))
             continue
         out.append(Finding(OK, "providers", f"{provider}{who} : `{program}` — {_version(program)}"))
+        if not cfg.deny_read_args.get(provider) and not (cfg.adapters or {}).get(provider):
+            out.append(Finding(WARN, "providers", f"{provider} : rien n'empêche ses agents de lire le .env du projet "
+                                                  "(ni deny_read_args, ni adapter) ; configurez-le dans la CLI"))
         if do_probe:
             out.append(probe(cfg, provider))
     return out

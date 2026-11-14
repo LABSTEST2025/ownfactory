@@ -1,7 +1,7 @@
 {
   "id": "FE-005",
   "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13",
-  "status": "workaround",
+  "status": "fixed",
   "severity": "medium",
   "component": "factory/config.py (deny_read_args), factory/envfile.py",
   "observed_at": "2026-11-13T08:50Z",
@@ -14,5 +14,6 @@
   "impact": "Sans config manuelle, un agent opencode lit les secrets du projet ; la protection dépend d'un fichier du projet que la factory ne connaît pas.",
   "workaround": "opencode.json commité à la racine (deny read *.env, *.env.*, deny edit *.env) et ajouté à `protected` avec .opencode/**.",
   "proposed_fix": "Générer/valider ces règles à `factory init` pour les providers opencode (même mécanisme que FE-004), et vérifier au démarrage du superviseur qu'elles sont présentes dans le worktree.",
-  "fixed_in": null
+  "fixed_in": "software-factory (commit de ce correctif)",
+  "fix": "Agent factory-<rôle> généré par l'adaptateur opencode : read *.env / *.env.* refusés (sauf *.env.example), edit *.env / *.env.* refusés, appliqués après les règles par défaut d'opencode (lecture de .env en `ask`, que `--auto` approuve). `factory doctor` avertit pour tout provider sans deny_read_args ni adaptateur."
 }

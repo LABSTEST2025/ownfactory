@@ -24,7 +24,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from factory import config, envfile, errors, gitops, presence, prompts, results, slots, tasks
+from factory import adapters, config, envfile, errors, gitops, presence, prompts, results, slots, tasks
 from factory.layout import SCRATCH_DIRNAME, Layout
 from factory.state import Blackboard, file_lock
 
@@ -111,6 +111,7 @@ RESOURCE_FAILURE = re.compile(r"^timeout après|tuée par SIGKILL|\bKilled\b|out
                               r"No space left on device|ENOSPC", re.I | re.M)
 # An agent CLI that never started working (overloaded machine, local server not up).
 START_FAILURE = re.compile(r"did not start within|failed to start|ECONNREFUSED|spawn \S+ ENOENT|"
+                           r"did not finish activating|ServiceUnavailableError|"
                            r"could not connect to (the )?(server|daemon)", re.I)
 QUIET_START_S = 60       # a CLI that exits this fast without a word and without result never worked
 LOCAL_PAUSE_S = 300      # a supervisor whose environment failed waits this long before claiming again
@@ -376,6 +377,13 @@ class Supervisor:
         i = self._port_slot.index
         return {"FACTORY_SLOT": str(i), "FACTORY_PORT_BASE": str(self.cfg.port_base + self.cfg.port_span * i),
                 "FACTORY_PORT_SPAN": str(self.cfg.port_span)}
+
+    def _adapter_env(self) -> dict[str, str]:
+        """Configuration the provider's adapter generates for this role (see adapters.py)."""
+        if (self.cfg.adapters or {}).get(self.role.provider) == "opencode":
+            d = adapters.opencode_config_dir(self.lay.dir, self.cfg.base_dir, self.role.name, self.role.skills)
+            return {"OPENCODE_CONFIG_DIR": str(d)}
+        return {}
 
     def _shell(self, command: str, cwd: Path) -> tuple[bool, str]:
         """Project commands (checks, format, post_worktree) run agent-written code: no secrets for them."""
@@ -689,7 +697,7 @@ class Supervisor:
             "FACTORY_ATTEMPT": str(task["attempt"]),
             "FACTORY_RESULT_FILE": str(result_path),
             "FACTORY_ARTIFACT": task.get("artifact") or "",
-        } | self._slot_env()
+        } | self._slot_env() | self._adapter_env()
         self.lay.logs.mkdir(parents=True, exist_ok=True)
         stamp = time.strftime("%Y%m%dT%H%M%S")
         log_path = self.lay.logs / f"{task['id']}.{self.role.name}.a{task['attempt']}.{stamp}{label}.log"

@@ -1,7 +1,7 @@
 {
   "id": "FE-004",
   "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13",
-  "status": "workaround",
+  "status": "fixed",
   "severity": "medium",
   "component": "factory/config.py (skills_flag, agent_command)",
   "observed_at": "2026-11-13T08:50Z",
@@ -14,5 +14,7 @@
   "impact": "Il a fallu retirer les skills des rôles, les commiter dans .opencode/skills du projet et créer un agent opencode par rôle (permissions `skill`) + un provider par rôle (--agent factory-<rôle>). La répartition est dupliquée entre factory.toml (commentaire) et opencode.json, sans validation croisée.",
   "workaround": "opencode.json : agents factory-<rôle> avec deny skill * puis allow des skills du rôle ; providers opencode-<rôle> dans .factory-config/factory.toml.",
   "proposed_fix": "Ajouter un mode de skills par provider, ex. `skills_mode = \"opencode-agent\"` : `factory init` génère les agents opencode (permissions skill) et copie les skills dans un dossier de skills, à partir de `roles.*.skills` qui reste la source unique. Alternative générique : injecter dans le prompt le chemin des SKILL.md du rôle.",
-  "fixed_in": null
+  "fixed_in": "software-factory (commit de ce correctif)",
+  "fix": "`adapter = \"opencode\"` sur un provider (factory/adapters.py) : avant chaque appel, .factory/opencode/<rôle>/opencode.json avec l'agent factory-<rôle> et la clé documentée `skills` (dossiers des skills figés du rôle), règles `skill` : tout refusé sauf les skills du rôle (identifiant = nom du dossier) ; CLI lancée avec OPENCODE_CONFIG_DIR, `--standalone` et `--agent factory-<rôle>`. roles.*.skills reste la source unique ; config.py accepte des skills sur un provider à adaptateur. Vérifié avec opencode 2.2.5 (`opencode debug agents --standalone`) : agent et règles chargés.",
+  "verification": "Non vérifié sans appel au modèle : que les skills eux-mêmes soient chargés via la clé `skills` (l'API /api/skill de la 2.2.5 ne liste que les skills intégrés, même pour .opencode/skills). À confirmer au premier run (log de l'agent, ou `factory doctor --probe` en demandant la liste des skills)."
 }

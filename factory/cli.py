@@ -34,7 +34,8 @@ def cmd_init(a: argparse.Namespace) -> int:
     print("Pipeline : " + " → ".join([ph["name"] for ph in s["phases"]] + ["plan", "code"]))
     print(f"Configuration figée : {lay.config}")
     if not (root / envfile.ENV_FILE).exists():
-        print(f"Secrets (clés d'API des outils de revue…) : `cp {envfile.EXAMPLE_FILE} {envfile.ENV_FILE}` puis remplissez-le.")
+        example = envfile.EXAMPLE_FILE if (root / envfile.EXAMPLE_FILE).exists() else f"{lay.dir.name}/env.example"
+        print(f"Secrets (clés d'API des outils de revue…) : `cp {example} {envfile.ENV_FILE}` puis remplissez-le.")
     findings = doctor.run(config.load(lay.config), root)
     if doctor.exit_code(findings):
         print("\n" + doctor.report(findings, only_problems=True))

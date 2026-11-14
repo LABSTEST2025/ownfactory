@@ -1,7 +1,7 @@
 {
   "id": "FE-012",
   "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13",
-  "status": "workaround",
+  "status": "fixed",
   "severity": "low",
   "component": "contrats / providers opencode",
   "observed_at": "2026-11-13T14:00Z",
@@ -14,5 +14,6 @@
   "impact": "Tâche figée jusqu'au timeout (45 à 90 min) puis tentative perdue.",
   "workaround": "Agents factory-<rôle> dans opencode.json avec deny question *.",
   "proposed_fix": "À intégrer au mode opencode de FE-004 ; documenter dans le README les réglages non interactifs requis par provider.",
-  "fixed_in": null
+  "fixed_in": "software-factory (commit de ce correctif)",
+  "fix": "Agent factory-<rôle> généré par l'adaptateur opencode : outil `question` refusé. README : réglages non interactifs par CLI (section « CLI sans option de skill : opencode »)."
 }

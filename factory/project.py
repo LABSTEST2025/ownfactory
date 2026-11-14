@@ -60,8 +60,9 @@ def init(root: Path, goal: str, config_path: Path | None = None, phases: list[st
         raise
     gitops.add_excludes(root, [f"{DIRNAME}/", f"{ARCHIVE_DIRNAME}/", f"{SCRATCH_DIRNAME}/", results.RESULT_FILE,
                                f"/{envfile.ENV_FILE}"])
-    if not (root / envfile.EXAMPLE_FILE).exists():
-        shutil.copyfile(config.DEFAULTS_DIR / "env.example", root / envfile.EXAMPLE_FILE)
+    # the factory's template stays in .factory/: an untracked file in the checkout would block the final merge
+    # of the integration (which may bring the project's own .env.example)
+    shutil.copyfile(config.DEFAULTS_DIR / "env.example", lay.dir / "env.example")
     if not gitops.branch_exists(root, cfg.integration_branch):
         gitops.git(root, "branch", cfg.integration_branch, "HEAD")
     gitops.ensure_worktree(root, lay.integration_wt, cfg.integration_branch, base=cfg.integration_branch)

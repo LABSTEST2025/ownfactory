@@ -120,6 +120,7 @@ class Config:
     port_base: int = 20000              # FACTORY_PORT_BASE = port_base + port_span × FACTORY_SLOT
     port_span: int = 100
     resume_args: dict[str, tuple[str, ...]] = None   # provider -> args continuing the agent's last session
+    adapters: dict[str, str] = None     # provider -> adapter generating its configuration ("opencode")
 
     def contract_text(self, rel: str) -> str:
         return (self.base_dir / rel).read_text(encoding="utf-8")
@@ -153,6 +154,9 @@ class Config:
         when the project `root` has a .env, the provider's arguments forbidding to read it."""
         from factory import envfile
         cmd = list(self.providers[role.provider])
+        if (self.adapters or {}).get(role.provider) == "opencode":
+            from factory import adapters
+            return adapters.opencode_command(cmd, role.name)   # skills and .env rules: its config dir
         for rel in role.skills:
             cmd += [self.skills_flags[role.provider], str((self.base_dir / rel).resolve())]
         if root is not None:
@@ -222,6 +226,7 @@ def load(path: Path) -> Config:
     env_allow: dict[str, tuple[str, ...]] = {}
     deny_read_args: dict[str, tuple[str, ...]] = {}
     resume_args: dict[str, tuple[str, ...]] = {}
+    adapters: dict[str, str] = {}
     for name, p in providers_raw.items():
         cmd = p.get("command")
         _require(isinstance(cmd, list) and cmd and all(isinstance(c, str) and c for c in cmd),
@@ -240,6 +245,11 @@ def load(path: Path) -> Config:
         _require(isinstance(resume, list) and all(isinstance(a, str) and a for a in resume),
                  f"providers.{name}.resume_args doit être une liste d'arguments, ex. [\"--continue\"]")
         resume_args[name] = tuple(resume)
+        adapter = p.get("adapter")
+        if adapter is not None:
+            from factory.adapters import ADAPTERS
+            _require(adapter in ADAPTERS, f"providers.{name}.adapter doit valoir {ADAPTERS}")
+            adapters[name] = adapter
         flag = p.get("skills_flag")
         if flag is not None:
             _require(isinstance(flag, str) and flag.startswith("-"), f"providers.{name}.skills_flag doit être une option, ex. \"--plugin-dir\"")
@@ -280,8 +290,9 @@ def load(path: Path) -> Config:
         _require(isinstance(skills, list) and all(isinstance(x, str) for x in skills),
                  f"roles.{name}.skills doit être une liste de dossiers")
         skills = tuple(_safe_rel(x.rstrip("/"), f"roles.{name}.skills") for x in skills)
-        _require(not skills or provider in skills_flags,
-                 f"roles.{name}.skills : le provider {provider!r} n'a pas de skills_flag (il ne sait pas charger de skill)")
+        _require(not skills or provider in skills_flags or provider in adapters,
+                 f"roles.{name}.skills : le provider {provider!r} n'a ni skills_flag ni adapter (il ne sait pas "
+                 "charger de skill)")
         inputs_raw = r.get("inputs", {})
         _require(isinstance(inputs_raw, dict), f"roles.{name}.inputs doit associer un type de tâche à des commandes")
         _require(not inputs_raw or kind == "reviewer", f"roles.{name}.inputs : réservé aux rôles reviewer")
@@ -376,6 +387,7 @@ def load(path: Path) -> Config:
         port_base=f.get("port_base", 20000),
         port_span=f.get("port_span", 100),
         resume_args=resume_args,
+        adapters=adapters,
     )
     for key in ("max_parallel_installs", "max_parallel_checks"):
         v = getattr(cfg, key)

@@ -252,6 +252,29 @@ skills = ["skills/ui-design"]         # dossiers contenant un SKILL.md, relatifs
 les mêmes skills même si leurs sources changent. Un skill qui a des dépendances est installé
 par `init` dans sa copie figée (`[skills_setup]`), jamais par les agents ; un échec arrête l'init.
 
+#### CLI sans option de skill : opencode
+
+`opencode run` (V2) n'a ni option de skill ni option de permission : tout passe par sa configuration. Avec
+`adapter = "opencode"` sur le provider, la factory écrit avant chaque appel `.factory/opencode/<rôle>/opencode.json`
+— un agent `factory-<rôle>` et les skills figés du rôle (clé `skills`) — et lance la CLI avec
+`OPENCODE_CONFIG_DIR` vers ce dossier, `--standalone` (le service d'arrière-plan ignorerait cette variable)
+et `--agent factory-<rôle>` (sauf si la commande en a déjà). Les règles de l'agent, appliquées en dernier :
+lecture et écriture de `.env` refusées (par défaut opencode *demande*, et `--auto` accepte), outil
+`question` refusé (personne ne répond : l'agent attendrait le timeout), skills refusés sauf ceux du rôle.
+`roles.*.skills` reste la seule source ; le projet n'a besoin ni d'`opencode.json` ni de `.opencode/skills`.
+
+```toml
+[providers.opencode-coder]
+command = ["opencode", "run", "--auto", "-m", "openrouter/deepseek/deepseek-v4.1-flash-1017"]
+env_allow = ["OPENCODE_*", "OPENROUTER_*"]
+adapter = "opencode"
+resume_args = ["--continue"]
+```
+
+Réglages non interactifs par CLI : claude `-p` (et `deny_read_args` pour `.env`) ; opencode `run --auto` avec
+l'adaptateur ; codex `exec`. `factory doctor` signale un provider qui n'a aucun moyen de refuser la lecture
+de `.env`, et `doctor --probe` vérifie qu'il répond.
+
 Fournis par défaut : **`ux-mockups`** pour `ux-designer`. Pour une interface graphique, la phase UX
 produit en plus de la spec des maquettes HTML/CSS statiques de chaque écran et de chaque état
 (`docs/factory/ux/mockups/`), avec le contenu réel. Elles sont relues, mergées, et servent de

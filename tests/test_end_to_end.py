@@ -256,7 +256,7 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(len(out.strip().splitlines()), 1)
         self.assertEqual(subprocess.run(["git", "status", "--porcelain"], cwd=self.repo,
                                         capture_output=True, text=True).stdout,
-                         "?? .env.example\n")   # archive is git-ignored; the env template is the user's to commit
+                         "")   # archive is git-ignored; the env template stays in .factory/ (FE-009)
         project.init(self.repo, "goal.md", self.cfg_path, phases=[])          # a new run can start
 
     def test_clean_keeps_integration_branch_by_default(self):
@@ -469,7 +469,8 @@ class EndToEndTest(unittest.TestCase):
         argv = (prompts / "P1-a.coder.argv").read_text().splitlines()
         self.assertEqual(argv[-2:], ["--deny", str((self.repo / ".env").resolve())])
         self.assertIn("/.env", (self.repo / ".git" / "info" / "exclude").read_text().splitlines())
-        self.assertTrue((self.repo / ".env.example").is_file())
+        self.assertFalse((self.repo / ".env.example").exists())      # never left untracked in the checkout
+        self.assertTrue((Layout(self.repo).dir / "env.example").is_file())
         self.assertIn(".env", config.load(Layout(self.repo).config).protected)
 
     def test_init_refuses_a_tracked_env_file(self):
