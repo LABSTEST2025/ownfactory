@@ -68,8 +68,11 @@ class Slot:
                 return
         raise RuntimeError(f"plus de {MAX_SLOTS} emplacements {name} occupés dans {directory}")
 
+    def __del__(self) -> None:     # a holder dropped without `release` (never closed): free the slot
+        self.release()
+
     def release(self) -> None:
-        if self._fh is not None:
+        if getattr(self, "_fh", None) is not None:
             fcntl.flock(self._fh, fcntl.LOCK_UN)
             self._fh.close()
             self._fh = None

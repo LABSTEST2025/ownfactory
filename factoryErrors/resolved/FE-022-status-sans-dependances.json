@@ -1,7 +1,7 @@
 {
   "id": "FE-022",
   "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13",
-  "status": "open",
+  "status": "fixed",
   "severity": "low",
   "component": "factory/cli.py (status)",
   "observed_at": "2026-11-14T09:40Z",
@@ -14,5 +14,6 @@
   "impact": "Lecture difficile de l'avancement et du chemin critique.",
   "workaround": "Script lisant state.json (depends vs statuts).",
   "proposed_fix": "Colonne ATTEND (dépendances non mergées) ou marqueur « prête » ; option `factory status --graph` (chemin critique) ; titre court par tâche plutôt que le début de desc.",
-  "fixed_in": null
+  "fixed_in": "software-factory (commit de ce correctif)",
+  "fix": "`factory status` : colonne ATTEND (dépendances non mergées, ou « prête ») et colonne TITRE (champ `title` optionnel des items du plan, sinon première ligne de desc sans le préambule commun aux tâches sœurs) ; `factory status --graph` : tâches restantes par niveau de dépendance et chemin critique (★). Tests : tests/test_doctor_status.py."
 }

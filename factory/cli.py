@@ -1,4 +1,4 @@
-"""Command line: `factory init|status|errors|findings|followup|audit|agent|up|stop|proceed|revise|recheck|unblock|release|resume|note|unpause|clean|validate`."""
+"""Command line: `factory init|status|doctor|errors|findings|followup|audit|agent|up|stop|proceed|revise|recheck|unblock|release|resume|note|unpause|clean|validate`."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import sys
 import time
 from pathlib import Path
 
-from factory import config, envfile, errors, gitops, presence, project, results, tasks
+from factory import config, doctor, envfile, errors, gitops, presence, project, results, tasks
 from factory.layout import Layout
 from factory.state import Blackboard
 from factory.supervisor import STOP_SIGNALS, Stopping, Supervisor
@@ -31,6 +31,9 @@ def cmd_init(a: argparse.Namespace) -> int:
     print(f"Configuration figée : {lay.config}")
     if not (root / envfile.ENV_FILE).exists():
         print(f"Secrets (clés d'API des outils de revue…) : `cp {envfile.EXAMPLE_FILE} {envfile.ENV_FILE}` puis remplissez-le.")
+    findings = doctor.run(config.load(lay.config), root)
+    if doctor.exit_code(findings):
+        print("\n" + doctor.report(findings, only_problems=True))
     print("Suite : `factory up` (ou `factory agent <rôle>` dans plusieurs terminaux), puis `factory status`.")
     return 0
 
@@ -39,6 +42,8 @@ def cmd_status(a: argparse.Namespace) -> int:
     root = _root(a.root)
     if a.json:
         print(json.dumps(Blackboard(Layout(root).state).read(), indent=2, ensure_ascii=False))
+    elif a.graph:
+        print(project.graph_text(root))
     else:
         print(project.status_text(root))
     return 0
@@ -90,6 +95,13 @@ def cmd_up(a: argparse.Namespace) -> int:
     pool = dict(cfg.pool)
     if a.roles:
         pool = {r: n or pool.get(r) or 1 for r, n in _parse_roles(a.roles, cfg.roles).items()}
+    if not a.skip_doctor:
+        findings = doctor.run(cfg, root)
+        if doctor.exit_code(findings):
+            print(doctor.report(findings, only_problems=True), flush=True)
+        if doctor.exit_code(findings) == 2:
+            print("Corrigez d'abord les erreurs bloquantes (ou `factory up --skip-doctor`).", file=sys.stderr)
+            return 2
     pkg_parent = str(Path(__file__).resolve().parent.parent)
     # PYTHONUNBUFFERED: through a pipe (`factory up | tee up.log`) Python would hold the supervisors'
     # messages in its buffer for hours.
@@ -195,6 +207,16 @@ def cmd_stop(a: argparse.Namespace) -> int:
         return 1
     print("Arrêtés.")
     return 0
+
+
+def cmd_doctor(a: argparse.Namespace) -> int:
+    root = _root(a.root)
+    lay = Layout(root)
+    path = Path(a.config) if a.config else lay.config if lay.config.exists() else config.DEFAULT_CONFIG
+    findings = doctor.run(config.load(path), root, do_probe=a.probe)
+    print(f"Configuration : {path}")
+    print(doctor.report(findings, only_problems=a.quiet))
+    return doctor.exit_code(findings)
 
 
 def cmd_errors(a: argparse.Namespace) -> int:
@@ -384,6 +406,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("status", help="état des tâches")
     s.add_argument("--json", action="store_true")
+    s.add_argument("--graph", action="store_true", help="tâches restantes par niveau de dépendance, chemin critique")
     s.set_defaults(fn=cmd_status)
 
     s = sub.add_parser("errors", help="incidents enregistrés dans .factory/errors/ (hors rejets du reviewer)")
@@ -420,6 +443,7 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("up", help="lancer les superviseurs du [pool] qui ne tournent pas déjà")
     s.add_argument("--roles", help="seulement ces rôles, avec leur nombre : `coder=2,reviewer=1` "
                                    "(sans nombre : celui du [pool])")
+    s.add_argument("--skip-doctor", action="store_true", help="lancer malgré les erreurs bloquantes de `factory doctor`")
     s.set_defaults(fn=cmd_up)
 
     s = sub.add_parser("stop", help="arrêter proprement des superviseurs (défaut : tous)")
@@ -487,6 +511,12 @@ def build_parser() -> argparse.ArgumentParser:
                    help="supprimer aussi la branche d'intégration (seulement si mergée dans la branche courante)")
     s.add_argument("--force", action="store_true", help="nettoyer un run non terminé (le travail non mergé est perdu)")
     s.set_defaults(fn=cmd_clean)
+
+    s = sub.add_parser("doctor", help="la machine et les outils conviennent-ils au run ? (mémoire, CLI, outils)")
+    s.add_argument("--config", help="configuration à vérifier (défaut : celle du run, sinon l'intégrée)")
+    s.add_argument("--probe", action="store_true", help="un court appel réel à chaque provider (démarrage, quota, crédits)")
+    s.add_argument("-q", "--quiet", action="store_true", help="seulement les problèmes")
+    s.set_defaults(fn=cmd_doctor)
 
     s = sub.add_parser("validate", help="valider un fichier de configuration")
     s.add_argument("--config")

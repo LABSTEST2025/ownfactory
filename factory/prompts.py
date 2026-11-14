@@ -19,7 +19,8 @@ DOER_PLAN_SCHEMA = """{
   "summary": "decomposition rationale: boundaries, shared interfaces and who owns them",
   "blocked_reason": "required when status is blocked",
   "tasks": [
-    {"id": "short-kebab-id", "desc": "what to build, boundaries, files/modules concerned",
+    {"id": "short-kebab-id", "title": "OPTIONAL short label (a few words) shown to the human",
+     "desc": "what to build, boundaries, files/modules concerned",
      "done_when": "observable standard the reviewer will apply", "depends": ["other-id"],
      "checks": "OPTIONAL shell command replacing the global checks for this task only",
      "allow_protected": ["OPTIONAL protected paths this task must create or change"],

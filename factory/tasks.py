@@ -8,6 +8,7 @@ make a task jump from TODO to MERGED.
 from __future__ import annotations
 
 import io
+import os
 import re
 import tokenize
 from fnmatch import fnmatchcase
@@ -86,10 +87,11 @@ def new_task(task_id: str, kind: str, desc: str, done_when: str, spec: str,
              depends: list[str] | tuple[str, ...] = (), parent: str | None = None,
              checks: str | None = None, artifact: str | None = None,
              inputs: list[str] | tuple[str, ...] = (), allow_protected: list[str] | tuple[str, ...] = (),
-             extra_reviews: list[str] | tuple[str, ...] = ()) -> dict:
+             extra_reviews: list[str] | tuple[str, ...] = (), title: str | None = None) -> dict:
     return {
         "id": task_id,
         "kind": kind,
+        "title": title,             # short label for `factory status` (plan items may give one)
         "desc": desc,
         "done_when": done_when,
         "spec": spec,
@@ -173,6 +175,69 @@ def move(state: dict, task: dict, to: str, actor: str, note: str = "") -> None:
 def _claim(task: dict, agent_id: str) -> None:
     task["claimed_by"] = agent_id
     task["claimed_at"] = now_iso()
+
+
+def title(task: dict) -> str:
+    """Short label: the plan's title, else the first line of the description."""
+    return task.get("title") or task["desc"].strip().splitlines()[0]
+
+
+def titles(state: dict) -> dict[str, str]:
+    """Short label of every task. Without a title from the plan, the first line of the description, minus the
+    preamble its sibling tasks share (e.g. "Plan: docs/plan-P1.md (conventions)."), cut at a sentence end."""
+    out = {t["id"]: title(t) for t in state["tasks"]}
+    by_parent: dict[str, list[dict]] = {}
+    for t in state["tasks"]:
+        if not t.get("title") and t.get("parent"):
+            by_parent.setdefault(t["parent"], []).append(t)
+    for siblings in by_parent.values():
+        if len(siblings) < 2:
+            continue
+        common = os.path.commonprefix([out[t["id"]] for t in siblings])
+        cut = max(common.rfind(". "), common.rfind(": "))
+        if cut < 10:
+            continue
+        for t in siblings:
+            rest = out[t["id"]][cut + 2:].strip()
+            if rest:
+                out[t["id"]] = rest
+    return out
+
+
+def waiting_on(state: dict, task: dict) -> list[str]:
+    """Dependencies not merged yet."""
+    return [d for d in task["depends"] if get(state, d)["status"] != MERGED]
+
+
+def remaining_levels(state: dict) -> dict[str, int]:
+    """Unmerged tasks -> depth among unmerged tasks (0: nothing left to wait for)."""
+    by_id = {t["id"]: t for t in state["tasks"]}
+    levels: dict[str, int] = {}
+
+    def level(tid: str) -> int:
+        if tid not in levels:
+            deps = [d for d in by_id[tid]["depends"] if by_id[d]["status"] != MERGED]
+            levels[tid] = 1 + max(level(d) for d in deps) if deps else 0
+        return levels[tid]
+
+    for t in state["tasks"]:
+        if t["status"] != MERGED:
+            level(t["id"])
+    return levels
+
+
+def critical_path(state: dict) -> list[str]:
+    """Longest chain of unmerged tasks, first to do first: the order that bounds the end of the run."""
+    levels = remaining_levels(state)
+    if not levels:
+        return []
+    by_id = {t["id"]: t for t in state["tasks"]}
+    tid = max(levels, key=lambda k: (levels[k], -list(by_id).index(k)))
+    path = [tid]
+    while levels[tid]:
+        tid = max((d for d in by_id[tid]["depends"] if d in levels), key=lambda d: levels[d])
+        path.append(tid)
+    return path[::-1]
 
 
 def deps_merged(state: dict, task: dict) -> bool:
@@ -341,7 +406,10 @@ def validate_plan_items(items: object) -> list[dict]:
         reviews = it.get("reviews", [])
         if not isinstance(reviews, list) or not all(isinstance(r, str) and r.strip() for r in reviews):
             raise PlanError(f"tasks[{i}].reviews doit être une liste de rôles reviewer")
-        out.append({"id": tid, "desc": desc.strip(), "done_when": done.strip(), "depends": list(dict.fromkeys(deps)),
+        title = it.get("title")
+        if title is not None and (not isinstance(title, str) or not title.strip()):
+            raise PlanError(f"tasks[{i}].title doit être un texte court non vide (ou absent)")
+        out.append({"id": tid, "title": " ".join(title.split())[:80] if title else None, "desc": desc.strip(), "done_when": done.strip(), "depends": list(dict.fromkeys(deps)),
                     "checks": checks.strip() if checks else None, "allow_protected": [a.strip() for a in allow],
                     "reviews": list(dict.fromkeys(r.strip() for r in reviews))})
     graph = {it["id"]: it["depends"] for it in out}
@@ -412,7 +480,7 @@ def _expand_plan(state: dict, plan: dict, actor: str) -> list[str]:
         state["tasks"].append(new_task(cid, CODE, it["desc"], it["done_when"], plan["spec"], deps,
                                        parent=plan["id"], checks=it.get("checks"), inputs=plan.get("inputs", []),
                                        allow_protected=it.get("allow_protected", []),
-                                       extra_reviews=it.get("reviews", [])))
+                                       extra_reviews=it.get("reviews", []), title=it.get("title")))
         created.append(cid)
     plan["expanded"] = True
     state["events"].append({"at": now_iso(), "task": plan["id"], "from": MERGED, "to": MERGED, "by": actor,

@@ -9,7 +9,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from factory import config, envfile, errors, gitops, presence, results, tasks
+from factory import config, doctor, envfile, errors, gitops, presence, results, tasks
 from factory.layout import ARCHIVE_DIRNAME, DIRNAME, SCRATCH_DIRNAME, Layout
 from factory.state import Blackboard
 
@@ -303,6 +303,39 @@ def clean(root: Path, integration: bool = False, force: bool = False) -> list[st
     return report
 
 
+def _waiting(state: dict, task: dict) -> str:
+    """What a TODO task waits for: its unmerged dependencies, or nothing (`prête`)."""
+    if task["status"] != tasks.TODO:
+        return "-"
+    deps = tasks.waiting_on(state, task)
+    text = ", ".join(deps) if deps else "prête"
+    return text if len(text) <= 24 else text[:21] + "…"
+
+
+def graph_text(root: Path) -> str:
+    """Remaining tasks by dependency level, and the critical path."""
+    s = Blackboard(Layout(root).state).read()
+    levels = tasks.remaining_levels(s)
+    if not levels:
+        return "Toutes les tâches sont mergées."
+    path = tasks.critical_path(s)
+    labels = tasks.titles(s)
+    lines = [f"Reste : {len(levels)} tâche(s). Chemin critique ({len(path)}) : {' → '.join(path)}"]
+    for lvl in range(max(levels.values()) + 1):
+        ids = [t for t in levels if levels[t] == lvl]
+        lines.append("")
+        lines.append("Niveau 0 — rien à attendre :" if lvl == 0 else f"Niveau {lvl} — après le niveau {lvl - 1} :")
+        for tid in ids:
+            t = tasks.get(s, tid)
+            mark = "★" if tid in path else " "
+            who = f" ({t['claimed_by']})" if t["claimed_by"] else ""
+            deps = tasks.waiting_on(s, t)
+            wait = f" ← {', '.join(deps)}" if deps else ""
+            lines.append(f" {mark} {tid:<28} {t['status']:<12}{who}{wait}\n     {labels[tid][:90]}")
+    lines.append("\n★ : chemin critique (chaque tâche y attend la précédente)")
+    return "\n".join(lines)
+
+
 def supervisors_lines(root: Path) -> list[str]:
     recs = presence.records(Layout(root).agents)
     if not recs:
@@ -329,14 +362,23 @@ def status_text(root: Path) -> str:
     if s.get("phases"):
         lines.insert(1, "Phases : " + " → ".join([ph["name"] for ph in s["phases"]] + ["plan", "code"]))
     agents_dir = Layout(root).agents
-    lines.append(f"{'ID':<14} {'TYPE':<12} {'STATUT':<12} {'ESSAI':<5} {'AGENT':<14} DESCRIPTION")
+    width = max([14, *(len(t["id"]) + 1 for t in s["tasks"])])
+    lines.append(f"{'ID':<{width}} {'TYPE':<12} {'STATUT':<12} {'ESSAI':<5} {'AGENT':<14} {'ATTEND':<24} TITRE")
+    labels = tasks.titles(s)
     for t in s["tasks"]:
-        desc = t["desc"].splitlines()[0][:60]
+        desc = labels[t["id"]][:60]
         agent = t["claimed_by"] or "-"
         if t["claimed_by"] and not presence.is_alive(agents_dir, t["claimed_by"]):
             desc = f"[superviseur absent : rendue à son redémarrage ou à la fin du bail] {desc}"
-        lines.append(f"{t['id']:<14} {t['kind']:<12} {t['status']:<12} {t['attempt']:<5} {agent:<14} {desc}")
+        lines.append(f"{t['id']:<{width}} {t['kind']:<12} {t['status']:<12} {t['attempt']:<5} {agent:<14} "
+                     f"{_waiting(s, t):<24} {desc}")
     lines += ["", *supervisors_lines(root)]
+    try:
+        warning = doctor.memory_warning(config.load(Layout(root).config))
+    except config.ConfigError:
+        warning = None
+    if warning:
+        lines.append(f"\n⚠ {warning}")
     for provider, until in tasks.active_pauses(s).items():
         lines.append(f"\n⏸ Provider {provider} en pause jusqu'à {until:%Y-%m-%d %H:%M} UTC (limite atteinte) :"
                      f" ses superviseurs ne lancent aucun agent d'ici là (`factory unpause {provider}` pour reprendre"

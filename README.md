@@ -30,7 +30,8 @@ factory init --goal GOAL.md      # fige la config dans .factory/, crée la branc
 factory up [--roles coder=2,reviewer=1]  # lance les superviseurs du [pool] qui ne tournent pas déjà
                                  #   (ou `factory agent <rôle> --id <id>` par terminal)
 factory stop [--role R…|--id X…] [--after-task]  # arrêt propre (agent coupé, tâche rendue sans perdre d'essai)
-factory status                   # suivi
+factory doctor [--probe]         # la machine et les outils conviennent-ils ? (aussi lancé par `up`)
+factory status [--graph]         # suivi : ce qu'attend chaque tâche ; --graph : niveaux, chemin critique
 factory proceed <phase|P1>       # barrière humaine : valider une phase ou le plan, lancer l'étape suivante
 factory revise <phase|P1> --note "…"  # barrière humaine : faire retoucher au lieu de valider
 factory unblock <tâche> --note "…"  # remettre une tâche BLOCKED en TODO (tentatives remises à zéro)
@@ -309,6 +310,14 @@ avec `--roles coder=3`). `factory status` liste les superviseurs, et signale ceu
   un timeout ou un arrêt tue aussi leurs enfants (serveurs, navigateurs).
 
 ### Ressources de la machine
+
+`factory doctor` vérifie avant le run : mémoire disponible au regard du pool (≈ 0,5 Go par agent, 1,5 Go
+par installation simultanée, 0,8 Go par check simultané), swap, processeurs et charge, disque ; les CLI des
+providers utilisés et leur version ; les programmes appelés par `checks`, `integration_checks`,
+`final_checks`, `format`, `post_worktree` et les outils de revue et d'audit. `--probe` fait en plus un court
+appel réel à chaque provider (démarrage, quota, crédits). `factory up` le lance et refuse de démarrer sur une
+erreur bloquante (CLI ou outil des checks introuvable, disque plein ; `--skip-doctor` pour passer outre) ;
+`factory init` en affiche les avertissements ; `factory status` signale une mémoire disponible insuffisante.
 
 - **Installations et checks limités** : `max_parallel_installs` (défaut 1) `post_worktree` à la fois, dans
   les worktrees des tâches comme dans l'intégration ; `max_parallel_checks` (défaut : sans limite) pour

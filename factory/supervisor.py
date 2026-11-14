@@ -152,16 +152,17 @@ def kill_group(proc: subprocess.Popen, grace_s: float = 0) -> None:
     proc.wait()
 
 
-def run_group(argv: list[str], cwd: Path, env: dict[str, str] | None, timeout_s: float) -> tuple[int | None, str, str]:
+def run_group(argv: list[str], cwd: Path, env: dict[str, str] | None, timeout_s: float,
+              input: str | None = None) -> tuple[int | None, str, str]:
     """Run a command in its own process group: on timeout, or when the supervisor stops, the whole group is
     killed (killing bash alone leaves its children running, and holding the output pipe open).
     Returns (exit code, or None on timeout; stdout; stderr)."""
     # stdin=DEVNULL: an interactive prompt (e.g. `npx` asking to install a missing package) must fail
     # at once, not wait on the supervisor's terminal until the timeout.
-    proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, text=True, start_new_session=True)
+    proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL if input is None else subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
     try:
-        out, err = proc.communicate(timeout=timeout_s)
+        out, err = proc.communicate(input, timeout=timeout_s)
     except subprocess.TimeoutExpired:
         kill_group(proc)
         try:

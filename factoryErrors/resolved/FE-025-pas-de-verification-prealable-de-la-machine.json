@@ -1,7 +1,7 @@
 {
   "id": "FE-025",
   "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13",
-  "status": "open",
+  "status": "fixed",
   "severity": "medium",
   "component": "factory/cli.py (nouvelle commande), factory/project.py (init)",
   "observed_at": "2026-11-14T09:34Z",
@@ -14,5 +14,6 @@
   "impact": "Incidents d'environnement en plein run, coûteux à diagnostiquer, classés comme erreurs de tâches.",
   "workaround": "Diagnostic manuel (ps, free, uptime), sessions inutiles fermées.",
   "proposed_fix": "`factory doctor` : mémoire disponible et swap au regard de pool.coder × (post_worktree + checks), CPU, disque ; présence et version des CLI des providers, appel de test court par provider (crédits, quota, démarrage < 30 s) ; outils cités par les checks ; avertissements avant `up`, et rappel dans `status` quand la mémoire disponible passe sous un seuil.",
-  "fixed_in": null
+  "fixed_in": "software-factory (commit de ce correctif)",
+  "fix": "`factory doctor [--config] [--probe] [-q]` (factory/doctor.py) : mémoire disponible vs besoin estimé du pool (agents, installations et checks simultanés), swap, processeurs/charge, disque ; CLI et version de chaque provider utilisé ; programmes appelés par checks, integration_checks, final_checks, format, post_worktree (bloquants) et outils de revue/audit (avertissements) ; `--probe` : appel court réel par provider (limite, crédits, démarrage). `factory up` refuse sur erreur bloquante (`--skip-doctor`), `init` affiche les avertissements, `status` signale une mémoire insuffisante. Code de sortie 0/1/2. Tests : tests/test_doctor_status.py."
 }
