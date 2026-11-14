@@ -1,7 +1,7 @@
 {
   "id": "FE-008",
   "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13",
-  "status": "open",
+  "status": "fixed",
   "severity": "low",
   "component": "factory/project.py (clean)",
   "observed_at": "2026-11-13T08:58Z",
@@ -14,5 +14,6 @@
   "impact": "Risque de réutiliser silencieusement l'intégration d'un run abandonné.",
   "workaround": "git branch -D factory/integration après clean --force.",
   "proposed_fix": "`factory clean --force --discard-integration` (archive la ref dans .factory-runs/<date>/integration.ref), et `init` avertit si la branche existe déjà.",
-  "fixed_in": null
+  "fixed_in": "software-factory (commit de ce correctif)",
+  "fix": "`factory clean --force --discard-integration` supprime la branche d'intégration non mergée en gardant son commit sous refs/factory-archive/<date> (noté dans .factory-runs/<date>/integration.ref). `clean` refuse tant que des superviseurs tournent ; `factory init` avertit s'il réutilise une intégration contenant des commits absents de HEAD. Tests : tests/test_run_admin.py."
 }

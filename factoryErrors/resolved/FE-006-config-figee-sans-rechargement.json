@@ -1,7 +1,7 @@
 {
   "id": "FE-006",
   "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13",
-  "status": "open",
+  "status": "fixed",
   "severity": "medium",
   "component": "factory/project.py (init/freeze), factory/supervisor.py (__init__)",
   "observed_at": "2026-11-13T14:00Z",
@@ -14,5 +14,6 @@
   "impact": "Travail refait (analysis, prd), manipulations manuelles risquées (redémarrage pendant une tâche → FE-003).",
   "workaround": "cp .factory-config/factory.toml .factory/config.toml, puis redémarrer les superviseurs quand aucun agent ne tourne.",
   "proposed_fix": "Commande `factory reconfigure --config <fichier>` : valide, refige (contrats, skills), journalise le changement ; les superviseurs relisent la config entre deux tâches (mtime) plutôt qu'au seul démarrage. Restreindre aux champs sans risque (providers, timeouts, pool, prompts).",
-  "fixed_in": null
+  "fixed_in": "software-factory (commit de ce correctif)",
+  "fix": "`factory reconfigure --config <fichier> [--dry-run]` : nouvelle config validée et figée dans un dossier temporaire (contrats, skills, skills_setup), différences affichées (clés TOML et contrats), refus si integration_branch, docs_dir ou phases changent ; l'ancienne est gardée dans .factory/config-history/, le changement journalisé. Les superviseurs relisent .factory/config.toml entre deux tâches (mtime) ; un superviseur dont le rôle a disparu s'arrête. Tests : tests/test_run_admin.py."
 }

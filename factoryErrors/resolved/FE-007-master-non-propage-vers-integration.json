@@ -1,7 +1,7 @@
 {
   "id": "FE-007",
   "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13",
-  "status": "open",
+  "status": "fixed",
   "severity": "medium",
   "component": "factory/gitops.py, factory/cli.py",
   "observed_at": "2026-11-13T14:00Z",
@@ -14,5 +14,6 @@
   "impact": "Manipulation git manuelle dans un worktree interne, en devant connaître le verrou de merge.",
   "workaround": "flock .factory/merge.lock git -C .factory/worktrees/_integration merge --no-ff master",
   "proposed_fix": "Commande `factory sync-base [<ref>]` : merge sous verrou, relance integration_checks, refuse si conflit.",
-  "fixed_in": null
+  "fixed_in": "software-factory (commit de ce correctif)",
+  "fix": "`factory sync-base [<ref>] [--no-checks]` (Supervisor.merge_base) : merge de la branche courante (ou <ref>) dans l'intégration sous le verrou de merge, post_worktree si les dépendances ont changé, integration_checks ; conflit ou échec : merge annulé (GitError). Journalisé dans les événements. Tests : tests/test_run_admin.py."
 }

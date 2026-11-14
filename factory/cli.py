@@ -1,4 +1,4 @@
-"""Command line: `factory init|status|doctor|errors|findings|followup|audit|agent|up|stop|proceed|revise|recheck|unblock|release|resume|note|unpause|clean|validate`."""
+"""Command line: `factory init|status|doctor|errors|findings|followup|audit|agent|up|stop|proceed|revise|recheck|unblock|release|resume|note|unpause|reconfigure|sync-base|clean|validate`."""
 
 from __future__ import annotations
 
@@ -24,6 +24,10 @@ def _root(arg: str | None) -> Path:
 def cmd_init(a: argparse.Namespace) -> int:
     root = _root(a.root)
     phases = None if a.phases is None else [p.strip() for p in a.phases.split(",") if p.strip() and p.strip() != "none"]
+    stale = project.stale_integration(root, Path(a.config) if a.config else None)
+    if stale:
+        print(f"⚠ la branche d'intégration existe déjà et contient {stale} commit(s) absents de HEAD (run précédent ?) : "
+              "elle est réutilisée. Pour repartir de zéro : `git branch -D` cette branche avant `factory init`.")
     lay = project.init(root, a.goal, Path(a.config) if a.config else None, phases, allow_no_checks=a.no_checks)
     s = Blackboard(lay.state).read()
     print(f"Factory initialisée dans {lay.dir}")
@@ -376,8 +380,20 @@ def cmd_unpause(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_reconfigure(a: argparse.Namespace) -> int:
+    for line in project.reconfigure(_root(a.root), Path(a.config), a.dry_run):
+        print(line)
+    return 0
+
+
+def cmd_sync_base(a: argparse.Namespace) -> int:
+    print(project.sync_base(_root(a.root), a.ref, run_checks=not a.no_checks))
+    return 0
+
+
 def cmd_clean(a: argparse.Namespace) -> int:
-    for line in project.clean(_root(a.root), integration=a.integration, force=a.force):
+    for line in project.clean(_root(a.root), integration=a.integration, force=a.force,
+                              discard_integration=a.discard_integration):
         print(line)
     return 0
 
@@ -510,7 +526,20 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--integration", action="store_true",
                    help="supprimer aussi la branche d'intégration (seulement si mergée dans la branche courante)")
     s.add_argument("--force", action="store_true", help="nettoyer un run non terminé (le travail non mergé est perdu)")
+    s.add_argument("--discard-integration", action="store_true",
+                   help="avec --force : supprimer aussi la branche d'intégration non mergée (ref gardée sous "
+                        "refs/factory-archive/)")
     s.set_defaults(fn=cmd_clean)
+
+    s = sub.add_parser("reconfigure", help="remplacer la configuration figée du run (providers, modèles, pool…)")
+    s.add_argument("--config", required=True, help="nouveau fichier de configuration")
+    s.add_argument("--dry-run", action="store_true", help="montrer les changements sans les appliquer")
+    s.set_defaults(fn=cmd_reconfigure)
+
+    s = sub.add_parser("sync-base", help="merger la branche courante (ou une ref) dans l'intégration, vérifiée")
+    s.add_argument("ref", nargs="?", help="défaut : la branche courante du dépôt")
+    s.add_argument("--no-checks", action="store_true", help="sans relancer integration_checks")
+    s.set_defaults(fn=cmd_sync_base)
 
     s = sub.add_parser("doctor", help="la machine et les outils conviennent-ils au run ? (mémoire, CLI, outils)")
     s.add_argument("--config", help="configuration à vérifier (défaut : celle du run, sinon l'intégrée)")

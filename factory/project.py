@@ -7,6 +7,7 @@ import shutil
 import signal
 import subprocess
 import time
+import tomllib
 from pathlib import Path
 
 from factory import config, doctor, envfile, errors, gitops, presence, results, tasks
@@ -52,12 +53,11 @@ def init(root: Path, goal: str, config_path: Path | None = None, phases: list[st
                            "du projet (ex. `lefthook run pre-commit --all-files`, `make check`) dans une config "
                            "passée par --config, ou lancez le run sans checks avec --no-checks")
     cfg = config.freeze(config_path or config.DEFAULT_CONFIG, lay.dir)
-    for rel, cmd in cfg.skills_setup.items():
-        p = subprocess.run(["bash", "-c", cmd], cwd=cfg.base_dir / rel, capture_output=True, text=True)
-        if p.returncode != 0:
-            shutil.rmtree(lay.dir)
-            out = "\n".join((p.stdout + p.stderr).strip().splitlines()[-20:])
-            raise ProjectError(f"installation du skill {rel} échouée (`{cmd}`) :\n{out}")
+    try:
+        _setup_skills(cfg)
+    except ProjectError:
+        shutil.rmtree(lay.dir)
+        raise
     gitops.add_excludes(root, [f"{DIRNAME}/", f"{ARCHIVE_DIRNAME}/", f"{SCRATCH_DIRNAME}/", results.RESULT_FILE,
                                f"/{envfile.ENV_FILE}"])
     if not (root / envfile.EXAMPLE_FILE).exists():
@@ -73,6 +73,120 @@ def init(root: Path, goal: str, config_path: Path | None = None, phases: list[st
     state["tasks"].append(tasks.first_task(state))
     Blackboard(lay.state).create(state)
     return lay
+
+
+def _setup_skills(cfg: config.Config) -> None:
+    for rel, cmd in cfg.skills_setup.items():
+        p = subprocess.run(["bash", "-c", cmd], cwd=cfg.base_dir / rel, capture_output=True, text=True)
+        if p.returncode != 0:
+            out = "\n".join((p.stdout + p.stderr).strip().splitlines()[-20:])
+            raise ProjectError(f"installation du skill {rel} échouée (`{cmd}`) :\n{out}")
+
+
+def stale_integration(root: Path, config_path: Path | None) -> int:
+    """Commits of an existing integration branch that HEAD lacks: `init` would reuse an old run's work."""
+    try:
+        branch = config.load(config_path or config.DEFAULT_CONFIG).integration_branch
+    except config.ConfigError:
+        return 0
+    if not gitops.branch_exists(root, branch):
+        return 0
+    out = gitops.git(root, "rev-list", "--count", f"HEAD..{branch}", check=False).stdout.strip()
+    return int(out) if out.isdigit() else 0
+
+
+def _flatten(d: dict, prefix: str = "") -> dict[str, object]:
+    out: dict[str, object] = {}
+    for k, v in d.items():
+        key = f"{prefix}{k}"
+        if isinstance(v, dict):
+            out |= _flatten(v, key + ".")
+        else:
+            out[key] = v
+    return out
+
+
+def _short(v: object) -> str:
+    text = repr(v)
+    return text if len(text) <= 70 else text[:67] + "…"
+
+
+def reconfigure(root: Path, config_path: Path, dry_run: bool = False) -> list[str]:
+    """Human: replace the run's frozen configuration (providers, models, timeouts, pool, contracts, skills…).
+    Supervisors take it between two tasks. What the run is built on cannot change: integration branch,
+    documents directory, phases."""
+    require_human()
+    lay = Layout(root)
+    old = config.load(lay.config)
+    tmp = lay.dir / ".reconfigure"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        new = config.freeze(config_path, tmp)
+        fixed = [("integration_branch", old.integration_branch, new.integration_branch),
+                 ("pipeline.docs_dir", old.docs_dir, new.docs_dir),
+                 ("phases", [(p.name, p.artifact) for p in old.phases.values()],
+                  [(p.name, p.artifact) for p in new.phases.values()])]
+        bad = [f"{name} : {_short(a)} → {_short(b)}" for name, a, b in fixed if a != b]
+        if bad:
+            raise ProjectError("changements impossibles en cours de run (`factory clean` puis `init`) :\n  "
+                               + "\n  ".join(bad))
+        before = _flatten(tomllib.loads(lay.config.read_text(encoding="utf-8")))
+        after = _flatten(tomllib.loads((tmp / "config.toml").read_text(encoding="utf-8")))
+        changes = [f"{k} : {_short(before[k])} → {_short(after[k])}" for k in sorted(before.keys() & after.keys())
+                   if before[k] != after[k]]
+        changes += [f"{k} : ajouté {_short(after[k])}" for k in sorted(after.keys() - before.keys())]
+        changes += [f"{k} : retiré" for k in sorted(before.keys() - after.keys())]
+        for rel in new.referenced_files():
+            if not (lay.dir / rel).is_file() or (lay.dir / rel).read_bytes() != (tmp / rel).read_bytes():
+                changes.append(f"{rel} : modifié")
+        live = {r["role"] for r in presence.records(lay.agents) if r["alive"]}
+        gone = sorted(live - set(new.roles))
+        if gone:
+            changes.append(f"⚠ rôle(s) supprimé(s) dont des superviseurs tournent : {', '.join(gone)} (ils s'arrêteront)")
+        if not changes:
+            return ["aucun changement"]
+        if dry_run:
+            return ["changements (non appliqués) :", *(f"  {c}" for c in changes)]
+        _setup_skills(new)
+        history = lay.dir / "config-history"
+        history.mkdir(exist_ok=True)
+        shutil.copyfile(lay.config, history / f"{time.strftime('%Y%m%d-%H%M%S')}.toml")
+        for rel in new.referenced_dirs():          # skills: replaced whole (an agent running keeps its copy open)
+            dest = lay.dir / rel
+            shutil.rmtree(dest, ignore_errors=True)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(tmp / rel), dest)
+        for rel in new.referenced_files():
+            dest = lay.dir / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(tmp / rel, dest)
+        os.replace(tmp / "config.toml", lay.config)   # last: supervisors reload on its change
+        with Blackboard(lay.state).modify() as s:
+            s["events"].append({"at": tasks.now_iso(), "task": None, "from": None, "to": None, "by": "human",
+                                "note": f"configuration remplacée ({len(changes)} changement(s)) depuis {config_path}"})
+        return ["configuration remplacée ; les superviseurs la prennent entre deux tâches "
+                "(un agent en cours finit avec l'ancienne) :", *(f"  {c}" for c in changes)]
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def sync_base(root: Path, ref: str | None, run_checks: bool = True) -> str:
+    """Human: bring commits made outside the factory (skills, agent config, fixes on the main branch) into
+    the integration branch, checked like any merge. Task worktrees get them at their next attempt."""
+    require_human()
+    from factory.supervisor import Supervisor     # late: the supervisor module is heavy and imports much
+    lay = Layout(root)
+    ref = ref or gitops.git(root, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+    cfg = config.load(lay.config)
+    sup = Supervisor(root, next(iter(cfg.roles)), "humain-sync-base")
+    try:
+        merged = sup.merge_base(ref, run_checks)
+    finally:
+        sup.close()
+    return (f"{ref} est déjà dans {cfg.integration_branch}" if not merged else
+            f"{ref} mergé dans {cfg.integration_branch} ({merged[:12]})"
+            + (" ; checks d'intégration passés" if run_checks and cfg.integration_checks else "")
+            + " ; les tâches le recevront à leur prochaine tentative")
 
 
 def proceed(root: Path, task_id: str) -> list[str]:
@@ -250,10 +364,10 @@ def unpause(root: Path, providers: list[str]) -> list[str]:
         return tasks.lift_pauses(s, providers, "human")
 
 
-ARCHIVED = ("state.json", "config.toml", "contracts", "logs", "errors", "notes.md")
+ARCHIVED = ("state.json", "config.toml", "contracts", "logs", "errors", "notes.md", "config-history")
 
 
-def clean(root: Path, integration: bool = False, force: bool = False) -> list[str]:
+def clean(root: Path, integration: bool = False, force: bool = False, discard_integration: bool = False) -> list[str]:
     """End of run: remove worktrees and task branches, archive .factory/ so a new `init` can start.
 
     Refuses an unfinished run (or one with claimed tasks) unless `force`. The integration branch
@@ -265,6 +379,11 @@ def clean(root: Path, integration: bool = False, force: bool = False) -> list[st
         raise ProjectError(f"aucun run à nettoyer ({lay.state} absent)")
     cfg = config.load(lay.config)
     s = Blackboard(lay.state).read()
+    live = [r["id"] for r in presence.records(lay.agents) if r["alive"]]
+    if live:
+        raise ProjectError(f"superviseurs encore actifs : {', '.join(live)} — `factory stop` d'abord")
+    if discard_integration and not force:
+        raise ProjectError("--discard-integration abandonne le travail de la branche d'intégration : exige --force")
     if not force:
         if not tasks.goal_complete(s):
             pending = [f"{t['id']} ({t['status']})" for t in s["tasks"] if t["status"] != tasks.MERGED]
@@ -272,7 +391,7 @@ def clean(root: Path, integration: bool = False, force: bool = False) -> list[st
                                + " — utilisez --force pour abandonner le run (le travail non mergé est perdu)")
         # (a complete goal has no claimed task, so no supervisor can still be working)
     integ = cfg.integration_branch
-    if integration and gitops.branch_exists(root, integ) and not gitops.is_ancestor(root, integ, "HEAD"):
+    if integration and not discard_integration and gitops.branch_exists(root, integ) and not gitops.is_ancestor(root, integ, "HEAD"):
         raise ProjectError(f"{integ} n'est pas mergée dans la branche courante : "
                            f"`git merge {integ}` d'abord (ou supprimez-la vous-même)")
 
@@ -288,12 +407,20 @@ def clean(root: Path, integration: bool = False, force: bool = False) -> list[st
         lost = t["status"] != tasks.MERGED and not gitops.is_ancestor(root, branch, integ)
         gitops.git(root, "branch", "-D", branch)
         report.append(f"branche supprimée : {branch}" + ("  ⚠ travail non mergé abandonné" if lost else ""))
-    if integration and gitops.branch_exists(root, integ):
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    archive = root / ARCHIVE_DIRNAME / stamp
+    archive.mkdir(parents=True)
+    if discard_integration and gitops.branch_exists(root, integ):
+        sha = gitops.git(root, "rev-parse", integ).stdout.strip()
+        keep = f"refs/factory-archive/{stamp}"
+        gitops.git(root, "update-ref", keep, sha)     # recoverable: `git branch <nom> {keep}`
+        (archive / "integration.ref").write_text(f"{integ} {sha}\n{keep}\n")
+        gitops.git(root, "branch", "-D", integ)
+        report.append(f"branche supprimée : {integ} (non mergée ; récupérable : `git branch {integ} {keep}`)")
+    elif integration and gitops.branch_exists(root, integ):
         gitops.git(root, "branch", "-d", integ)
         report.append(f"branche supprimée : {integ}")
 
-    archive = root / ARCHIVE_DIRNAME / time.strftime("%Y%m%d-%H%M%S")
-    archive.mkdir(parents=True)
     for name in ARCHIVED:
         if (lay.dir / name).exists():
             shutil.move(str(lay.dir / name), archive / name)

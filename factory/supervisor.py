@@ -191,6 +191,7 @@ def run_shell(command: str, cwd: Path, timeout_s: int = 1800, env: dict[str, str
 class Supervisor:
     def __init__(self, root: Path, role_name: str, agent_id: str, log: Callable[[str], None] = print):
         self.lay = Layout(Path(root))
+        self._cfg_stamp = self._config_stamp()
         self.cfg = config.load(self.lay.config)
         envfile.load(self.lay.root)   # project secrets, for the supervisor itself (scrubbed for agents)
         if role_name not in self.cfg.roles:
@@ -428,6 +429,64 @@ class Supervisor:
             stamp.write_text(fingerprint + "\n")
         return ok
 
+    def _config_stamp(self) -> tuple[int, int] | None:
+        try:
+            st = self.lay.config.stat()
+        except OSError:
+            return None
+        return st.st_mtime_ns, st.st_size
+
+    def _reload_config(self) -> bool:
+        """`factory reconfigure` changed the frozen config: take it between two tasks. False when this
+        supervisor's role no longer exists (it must stop)."""
+        stamp = self._config_stamp()
+        if stamp == self._cfg_stamp:
+            return True
+        self._cfg_stamp = stamp
+        try:
+            cfg = config.load(self.lay.config)
+        except config.ConfigError as e:
+            self.log(f"nouvelle configuration illisible, l'ancienne est gardée : {e}")
+            return True
+        if self.role.name not in cfg.roles:
+            self.log(f"le rôle {self.role.name} n'existe plus dans la configuration : arrêt")
+            return False
+        old = self.role
+        self.cfg, self.role = cfg, cfg.roles[self.role.name]
+        change = f" (provider {old.provider} → {self.role.provider})" if old.provider != self.role.provider else ""
+        self.log(f"configuration rechargée{change}")
+        return True
+
+    def merge_base(self, ref: str, run_checks: bool = True) -> str:
+        """`factory sync-base`: merge a commit from outside the factory (the project's main branch) into the
+        integration, under the merge lock, then check it like any merge. Raises GitError (merge undone) on a
+        conflict or failing checks. Returns the merge commit, or "" if the integration already had it."""
+        root, integ = self.lay.root, self.lay.integration_wt
+        sha = gitops.git(root, "rev-parse", "--verify", f"{ref}^{{commit}}").stdout.strip()
+        if gitops.is_ancestor(root, sha, self.cfg.integration_branch):
+            return ""
+        with file_lock(self.lay.merge_lock):
+            before = gitops.head(integ)
+            ok, info = gitops.merge_branch(integ, sha, f"factory: synchronisation avec {ref}")
+            if not ok:
+                raise gitops.GitError(f"conflit en mergeant {ref} dans l'intégration (rien n'a changé) :\n{info[-2000:]}")
+            try:
+                cmd = self.cfg.integration_checks if run_checks else ""
+                if cmd:
+                    if not self._prepare_integration():
+                        raise gitops.GitError("post_worktree a échoué dans l'intégration (voir `factory errors`)")
+                    ok, out = self._check(cmd, integ)
+                    gitops.remove_untracked(integ)
+                    if not ok:
+                        raise gitops.GitError(f"`{cmd}` échoue une fois {ref} mergé :\n{out}")
+            except BaseException:
+                gitops.reset_to(integ, before)    # the integration only holds what passed its checks
+                raise
+            with self.bb.modify() as s:
+                s["events"].append({"at": tasks.now_iso(), "task": None, "from": None, "to": None, "by": "human",
+                                    "note": f"intégration synchronisée avec {ref} ({sha[:12]}) : {info[:12]}"})
+            return info
+
     def log(self, msg: str) -> None:
         try:
             self._log(f"{time.strftime('%Y-%m-%d %H:%M:%S')} [{self.agent_id}] {msg}")
@@ -447,6 +506,8 @@ class Supervisor:
                     return
                 if tasks.goal_complete(self.bb.read()):
                     self.log("objectif terminé, arrêt")
+                    return
+                if not self._reload_config():
                     return
                 if self._presence:
                     self._presence.update()

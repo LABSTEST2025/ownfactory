@@ -41,7 +41,9 @@ factory note <tâche…>|--all-pending|--global -m "…" [--restart]  # consigne
 factory unpause [provider…]      # lever la pause d'un provider avant sa reprise annoncée
 factory recheck                  # relancer les checks finaux après les avoir corrigés à la main
 factory errors [-v] [--family projet|agent|environnement|factory] [--task …]  # incidents à corriger
-factory clean [--integration] [--force]   # fin de run : worktrees, branches, archive
+factory reconfigure --config F [--dry-run]  # remplacer la config figée (providers, modèles, pool, contrats…)
+factory sync-base [<ref>]        # merger la branche courante dans l'intégration (vérifiée)
+factory clean [--integration] [--force [--discard-integration]]   # fin de run : worktrees, branches, archive
 ```
 
 ### Checks : capteurs du projet, barrières de la factory
@@ -336,6 +338,20 @@ erreur bloquante (CLI ou outil des checks introuvable, disque plein ; `--skip-do
 - **CLI qui n'a pas démarré** (« did not start within », ECONNREFUSED, ou sortie muette en moins de 60 s) :
   tâche rendue sans compter d'essai ni de revue invalide, superviseur en pause 2, 4, 8… min (erreur
   `agent_start_failed`).
+
+### Faire évoluer un run
+
+- `factory reconfigure --config <fichier>` remplace la configuration figée : validée et figée à part
+  (contrats, skills et leur installation) avant de remplacer l'ancienne, gardée dans
+  `.factory/config-history/`. `--dry-run` montre les changements. Les superviseurs la relisent entre deux
+  tâches ; un agent en cours finit avec l'ancienne ; un superviseur dont le rôle a disparu s'arrête.
+  Refusé pour ce sur quoi le run est bâti : branche d'intégration, `docs_dir`, phases.
+- `factory sync-base [<ref>]` merge la branche courante (ou `<ref>`) dans l'intégration sous le verrou de
+  merge, réinstalle si les dépendances ont changé et relance `integration_checks` ; un conflit ou un échec
+  annule tout. Les tâches la reçoivent à leur prochaine tentative.
+- `factory clean --force --discard-integration` abandonne aussi la branche d'intégration non mergée (sa
+  ref reste sous `refs/factory-archive/<date>`, notée dans l'archive). `clean` refuse tant que des
+  superviseurs tournent, et `init` avertit s'il réutilise une intégration contenant un ancien run.
 
 ### Interventions humaines
 
