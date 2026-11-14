@@ -150,6 +150,11 @@ def added_lines(wt: Path, base: str) -> list[tuple[str, int, str]]:
     return out
 
 
+def ls_files(wt: Path) -> list[str]:
+    """Tracked files of the worktree, relative paths."""
+    return [l for l in git(wt, "ls-files").stdout.splitlines() if l]
+
+
 def head(wt: Path) -> str:
     return git(wt, "rev-parse", "HEAD").stdout.strip()
 

@@ -113,6 +113,13 @@ class Config:
     skills_setup: dict[str, str]    # skill folder -> install command, run by `init` in the frozen copy
     pool: dict[str, int]
     audit: Audit = Audit()
+    # machine resources shared by every supervisor of the run (files under .factory/slots/)
+    max_parallel_installs: int = 1      # post_worktree runs at once (0: no limit)
+    max_parallel_checks: int = 0        # checks / integration / final checks at once (0: no limit)
+    post_worktree_inputs: tuple[str, ...] = ()   # files whose change makes the integration reinstall (globs)
+    port_base: int = 20000              # FACTORY_PORT_BASE = port_base + port_span × FACTORY_SLOT
+    port_span: int = 100
+    resume_args: dict[str, tuple[str, ...]] = None   # provider -> args continuing the agent's last session
 
     def contract_text(self, rel: str) -> str:
         return (self.base_dir / rel).read_text(encoding="utf-8")
@@ -214,6 +221,7 @@ def load(path: Path) -> Config:
     skills_flags: dict[str, str] = {}
     env_allow: dict[str, tuple[str, ...]] = {}
     deny_read_args: dict[str, tuple[str, ...]] = {}
+    resume_args: dict[str, tuple[str, ...]] = {}
     for name, p in providers_raw.items():
         cmd = p.get("command")
         _require(isinstance(cmd, list) and cmd and all(isinstance(c, str) and c for c in cmd),
@@ -228,6 +236,10 @@ def load(path: Path) -> Config:
                  and (not deny or any("{path}" in a for a in deny)),
                  f"providers.{name}.deny_read_args doit être une liste d'arguments contenant {{path}}")
         deny_read_args[name] = tuple(deny)
+        resume = p.get("resume_args", [])
+        _require(isinstance(resume, list) and all(isinstance(a, str) and a for a in resume),
+                 f"providers.{name}.resume_args doit être une liste d'arguments, ex. [\"--continue\"]")
+        resume_args[name] = tuple(resume)
         flag = p.get("skills_flag")
         if flag is not None:
             _require(isinstance(flag, str) and flag.startswith("-"), f"providers.{name}.skills_flag doit être une option, ex. \"--plugin-dir\"")
@@ -358,7 +370,18 @@ def load(path: Path) -> Config:
         skills_setup=skills_setup,
         pool=pool,
         audit=audit,
+        max_parallel_installs=f.get("max_parallel_installs", 1),
+        max_parallel_checks=f.get("max_parallel_checks", 0),
+        post_worktree_inputs=_str_list(f.get("post_worktree_inputs", []), "factory.post_worktree_inputs"),
+        port_base=f.get("port_base", 20000),
+        port_span=f.get("port_span", 100),
+        resume_args=resume_args,
     )
+    for key in ("max_parallel_installs", "max_parallel_checks"):
+        v = getattr(cfg, key)
+        _require(isinstance(v, int) and not isinstance(v, bool) and v >= 0, f"factory.{key} doit être un entier >= 0")
+    _require(isinstance(cfg.port_base, int) and 1024 <= cfg.port_base <= 60000, "factory.port_base doit être entre 1024 et 60000")
+    _require(isinstance(cfg.port_span, int) and cfg.port_span >= 1, "factory.port_span doit être >= 1")
     _require(bool(cfg.integration_branch), "factory.integration_branch est vide")
     _require(isinstance(cfg.keep_merged_worktrees, bool), "factory.keep_merged_worktrees doit valoir true ou false")
     _require(isinstance(cfg.max_attempts, int) and cfg.max_attempts >= 1, "factory.max_attempts doit être >= 1")

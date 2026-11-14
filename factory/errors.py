@@ -29,6 +29,7 @@ KINDS: dict[str, tuple[str, str]] = {
     "rate_limited": ("environnement", "quota ou limite de débit du fournisseur atteint : tâche rendue sans perdre d'essai, provider en pause pour tous ses superviseurs jusqu'à la réinitialisation annoncée (sinon rate_limit_pause_minutes) ; attendre, ou changer de provider"),
     "invalid_audit": ("agent", "l'audit de sécurité n'a pas produit de rapport valide (résultat, findings.json, validateurs) : voir le log et le rapport conservé dans .factory/audit/ ; `factory audit` pour relancer après un échec définitif"),
     "review_input_failed": ("environnement", "une commande d'entrée du reviewer ou de l'audit (ex. ocr) a échoué : la revue ou l'audit a continué sans elle ; vérifier l'outil, sa config et ses secrets (inputs_env_allow)"),
+    "agent_start_failed": ("environnement", "la CLI de l'agent n'a pas démarré (machine saturée, serveur local absent) : tâche rendue sans compter d'essai, superviseur en pause (2, 4, 8… min) ; voir le log, la charge de la machine (`uptime`, `free -m`)"),
     "provider_unavailable": ("environnement", "la CLI de l'agent est introuvable : installer ou corriger [providers]"),
     "supervisor_crash": ("factory", "bug de la factory : voir la traceback"),
 }

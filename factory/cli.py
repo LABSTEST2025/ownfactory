@@ -79,6 +79,10 @@ def _parse_roles(spec: str, known: dict) -> dict[str, int]:
     return out
 
 
+RESTART_DELAY_S = 10      # a supervisor that died is restarted after this delay (it takes back its tasks)
+RESTARTS_PER_HOUR = 5     # beyond, it is left dead: something is wrong (CLI missing, crash loop)
+
+
 def cmd_up(a: argparse.Namespace) -> int:
     root = _root(a.root)
     lay = Layout(root)
@@ -91,18 +95,22 @@ def cmd_up(a: argparse.Namespace) -> int:
     # messages in its buffer for hours.
     env = os.environ | {"PYTHONPATH": os.pathsep.join(filter(None, [pkg_parent, os.environ.get("PYTHONPATH")])),
                         "PYTHONUNBUFFERED": "1"}
-    procs = []
+
+    def launch(role: str, agent_id: str) -> subprocess.Popen:
+        cmd = [sys.executable, "-m", "factory", "--root", str(root), "agent", role, "--id", agent_id]
+        # own session: a Ctrl-C or the SIGHUP of a closed terminal reaches `up` only, which forwards one
+        # SIGTERM to each supervisor (a second signal would cut short the result it is processing)
+        return subprocess.Popen(cmd, env=env, start_new_session=True)
+
+    running: dict[str, tuple[subprocess.Popen, str]] = {}
     for role, n in pool.items():
         for i in range(1, n + 1):
             agent_id = f"{role}-{i}"
             if presence.is_alive(lay.agents, agent_id):
                 print(f"{agent_id} tourne déjà : ignoré", flush=True)
                 continue
-            cmd = [sys.executable, "-m", "factory", "--root", str(root), "agent", role, "--id", agent_id]
-            # own session: a Ctrl-C or the SIGHUP of a closed terminal reaches `up` only, which forwards one
-            # SIGTERM to each supervisor (a second signal would cut short the result it is processing)
-            procs.append(subprocess.Popen(cmd, env=env, start_new_session=True))
-    if not procs:
+            running[agent_id] = (launch(role, agent_id), role)
+    if not running:
         print("Aucun superviseur à lancer. Suivi : `factory status`.")
         return 0
     stops = []
@@ -112,15 +120,45 @@ def cmd_up(a: argparse.Namespace) -> int:
         if len(stops) == 1:
             print("\nArrêt : agents en cours coupés, tâches rendues sans perdre d'essai ; un résultat en cours de "
                   "traitement est d'abord terminé (Ctrl-C à nouveau pour l'interrompre).", flush=True)
-        for p in procs:
+        for p, _ in running.values():
             if p.poll() is None:
                 p.send_signal(signal.SIGTERM)
 
     old = {sig: signal.signal(sig, forward) for sig in STOP_SIGNALS}
-    print(f"{len(procs)} superviseur(s) lancé(s). Ctrl-C ou `factory stop` pour arrêter. Suivi : `factory status`.",
+    print(f"{len(running)} superviseur(s) lancé(s). Ctrl-C ou `factory stop` pour arrêter. Suivi : `factory status`.",
           flush=True)
+    codes: list[int] = []
+    deaths: dict[str, list[float]] = {}
+    due: dict[str, tuple[float, str]] = {}      # agent id -> (when to restart it, role)
     try:
-        codes = [p.wait() for p in procs]
+        while running or (due and not stops):
+            for agent_id, (p, role) in list(running.items()):
+                try:
+                    code = p.wait(timeout=0.5)
+                except subprocess.TimeoutExpired:
+                    continue
+                del running[agent_id]
+                codes.append(code)
+                # 0: goal done or `stop --after-task`; 2: refused (id taken, bad config): not a death
+                if stops or code in (0, 2):
+                    continue
+                recent = [t for t in deaths.get(agent_id, []) if time.monotonic() - t < 3600] + [time.monotonic()]
+                deaths[agent_id] = recent
+                if len(recent) > RESTARTS_PER_HOUR:
+                    print(f"{agent_id} mort {len(recent)} fois en une heure (code {code}) : plus relancé, voir "
+                          "`factory errors`", flush=True)
+                    continue
+                print(f"{agent_id} mort (code {code}) : relancé dans {RESTART_DELAY_S:g} s", flush=True)
+                due[agent_id] = (time.monotonic() + RESTART_DELAY_S, role)
+            for agent_id, (when, role) in list(due.items()):
+                if stops:
+                    due.clear()
+                elif time.monotonic() >= when:
+                    del due[agent_id]
+                    if not presence.is_alive(lay.agents, agent_id):
+                        running[agent_id] = (launch(role, agent_id), role)
+            if not running and due:
+                time.sleep(0.5)
     finally:
         for sig, h in old.items():
             signal.signal(sig, h)

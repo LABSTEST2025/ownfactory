@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import hashlib
 import os
 import shlex
 import shutil
@@ -23,7 +24,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from factory import config, envfile, errors, gitops, presence, prompts, results, tasks
+from factory import config, envfile, errors, gitops, presence, prompts, results, slots, tasks
 from factory.layout import SCRATCH_DIRNAME, Layout
 from factory.state import Blackboard, file_lock
 
@@ -105,6 +106,40 @@ def pause_end(line: str, now: datetime, default_minutes: int) -> datetime:
     return min(reset + timedelta(minutes=1), now + MAX_PAUSE)
 
 
+# A command that failed because the machine ran out of something (memory, disk, time), not because of the task.
+RESOURCE_FAILURE = re.compile(r"^timeout après|tuée par SIGKILL|\bKilled\b|out of memory|ENOMEM|Cannot allocate memory|"
+                              r"No space left on device|ENOSPC", re.I | re.M)
+# An agent CLI that never started working (overloaded machine, local server not up).
+START_FAILURE = re.compile(r"did not start within|failed to start|ECONNREFUSED|spawn \S+ ENOENT|"
+                           r"could not connect to (the )?(server|daemon)", re.I)
+QUIET_START_S = 60       # a CLI that exits this fast without a word and without result never worked
+LOCAL_PAUSE_S = 300      # a supervisor whose environment failed waits this long before claiming again
+# Dependency manifests and lockfiles whose change makes the integration run post_worktree again
+# (when [factory] post_worktree_inputs is empty).
+DEFAULT_DEP_FILES = ("package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock",
+                     "bun.lockb", "pyproject.toml", "uv.lock", "poetry.lock", "Pipfile.lock", "requirements*.txt",
+                     "Cargo.lock", "go.sum", "Gemfile.lock", "composer.lock")
+
+
+def _agent_output(log_path: Path | None) -> str:
+    if not log_path or not log_path.exists():
+        return ""
+    text = log_path.read_text(encoding="utf-8", errors="replace")
+    return errors.strip_ansi(text.split("=== OUTPUT ===", 1)[-1])
+
+
+def start_failure(log_path: Path | None, elapsed_s: float, tail: int = 8) -> str | None:
+    """Why the agent CLI never started (its message, or a silent exit within seconds), if that is the case."""
+    output = _agent_output(log_path)
+    lines = [l for l in output.splitlines() if l.strip()]
+    for line in reversed(lines[-tail:]):
+        if START_FAILURE.search(line):
+            return line.strip()[:300]
+    if not lines and elapsed_s < QUIET_START_S:
+        return f"la CLI s'est arrêtée au bout de {elapsed_s:.0f} s sans rien écrire"
+    return None
+
+
 def kill_group(proc: subprocess.Popen, grace_s: float = 0) -> None:
     """Stop a process started with start_new_session and everything it spawned (npm, browsers, servers)."""
     with contextlib.suppress(ProcessLookupError, PermissionError):
@@ -145,6 +180,10 @@ def run_shell(command: str, cwd: Path, timeout_s: int = 1800, env: dict[str, str
     if code is None:
         return False, f"timeout après {timeout_s}s : {command}"
     lines = (out + err).strip().splitlines()
+    if code in (-signal.SIGKILL, 128 + signal.SIGKILL):
+        lines.append(f"[commande tuée par SIGKILL (code {code}) : mémoire saturée ?]")
+    elif code < 0:
+        lines.append(f"[commande tuée par le signal {-code}]")
     return code == 0, "\n".join(lines[-60:])
 
 
@@ -172,6 +211,10 @@ class Supervisor:
         self._busy = 0                          # > 0 while processing a finished agent's result: a first signal waits
         self._agent_running = False
         self._releasing = False
+        self._agent_elapsed = 0.0
+        self._port_slot: slots.Slot | None = None
+        self._local_pause = 0.0          # monotonic time before which this supervisor claims nothing
+        self._start_failures = 0         # consecutive agent runs that never started
 
     # ---- lifecycle: registry, signals, recovery -----------------------------
 
@@ -195,6 +238,9 @@ class Supervisor:
         self._recover()
 
     def close(self) -> None:
+        if self._port_slot:
+            self._port_slot.release()
+            self._port_slot = None
         for sig, old in self._old_handlers.items():
             signal.signal(sig, old)
         self._old_handlers.clear()
@@ -321,21 +367,64 @@ class Supervisor:
             return
         self._hand_back(tid, status, f"superviseur arrêté ({self._stop_signal}) : tâche rendue sans perdre d'essai")
 
+    def _slot_env(self) -> dict[str, str]:
+        """This supervisor's slot and port range: concurrent checks of different worktrees never share a port."""
+        if self._port_slot is None:
+            self._port_slot = slots.Slot(self.lay.dir / "slots", "port")
+        i = self._port_slot.index
+        return {"FACTORY_SLOT": str(i), "FACTORY_PORT_BASE": str(self.cfg.port_base + self.cfg.port_span * i),
+                "FACTORY_PORT_SPAN": str(self.cfg.port_span)}
+
     def _shell(self, command: str, cwd: Path) -> tuple[bool, str]:
         """Project commands (checks, format, post_worktree) run agent-written code: no secrets for them."""
-        return run_shell(command, cwd, env=config.scrub_env(dict(os.environ), self.cfg.secret_env))
+        return run_shell(command, cwd, env=config.scrub_env(dict(os.environ), self.cfg.secret_env) | self._slot_env())
+
+    def _limited(self, name: str, limit: int):
+        return slots.limited(self.lay.dir / "slots", name, limit,
+                             on_wait=lambda: self.log(f"en attente d'un créneau {name} (max {limit} à la fois)"))
+
+    def _install(self, cwd: Path) -> tuple[bool, str]:
+        with self._limited("install", self.cfg.max_parallel_installs):
+            with self._finishing():      # an install cut short would be taken as done by the next attempt
+                return self._shell(self.cfg.post_worktree, cwd)
+
+    def _check(self, command: str, cwd: Path) -> tuple[bool, str]:
+        with self._limited("checks", self.cfg.max_parallel_checks):
+            return self._shell(command, cwd)
+
+    def _deps_fingerprint(self, wt: Path) -> str | None:
+        """Hash of post_worktree and the dependency files it installs from; None when there are none."""
+        patterns = self.cfg.post_worktree_inputs or DEFAULT_DEP_FILES
+        files = sorted(f for f in gitops.ls_files(wt) if any(tasks.path_matches(f, p) for p in patterns))
+        if not files:
+            return None
+        h = hashlib.sha256(self.cfg.post_worktree.encode())
+        for f in files:
+            h.update(f.encode() + b"\0")
+            try:
+                h.update((wt / f).read_bytes())
+            except OSError:
+                h.update(b"<absent>")
+        return h.hexdigest()
 
     def _prepare_integration(self) -> bool:
         """Run post_worktree in the integration worktree before checking it: it was never prepared like
-        a task worktree, and every merge may change the dependencies (lockfiles). False when it fails:
-        an environment problem, not the task's fault."""
+        a task worktree, and a merge may change the dependencies (lockfiles). Skipped when they are the same
+        as at its last successful run. False when it fails: an environment problem, not the task's fault."""
         if not self.cfg.post_worktree:
             return True
-        ok, out = self._shell(self.cfg.post_worktree, self.lay.integration_wt)
+        integ, stamp = self.lay.integration_wt, self.lay.dir / "integration-deps.sha"
+        fingerprint = self._deps_fingerprint(integ)
+        if fingerprint and stamp.is_file() and stamp.read_text().strip() == fingerprint:
+            return True
+        stamp.unlink(missing_ok=True)
+        ok, out = self._install(integ)
         if not ok:
             self._error("environment", f"post_worktree a échoué dans l'intégration :\n{out}")
             self.log("post_worktree en échec dans l'intégration : merges et checks finaux en pause 15 min")
             self._integration_env_pause = time.monotonic() + 15 * 60
+        elif fingerprint:
+            stamp.write_text(fingerprint + "\n")
         return ok
 
     def log(self, msg: str) -> None:
@@ -428,8 +517,11 @@ class Supervisor:
         with self.bb.modify() as s:
             for tid in tasks.release_expired(s, self.cfg.lease_minutes):
                 self.log(f"{tid} : bail expiré, tâche rendue")
+        self._reap_dead()
         if self._run_final_checks():
             return True
+        if time.monotonic() < self._local_pause:      # environment failure just now: let the machine recover
+            return self.role.kind == "reviewer" and self._finish_pending_merges()
         paused = tasks.provider_paused_until(self.bb.read(), self.role.provider)
         if paused:
             if paused != self._announced_pause:
@@ -460,6 +552,38 @@ class Supervisor:
             self._work(task)
         return task is not None
 
+    def _reap_dead(self) -> None:
+        """Supervisors that died without stopping (OOM, kill -9): stop their agent and hand their tasks back
+        at once, without counting the attempt, instead of waiting for the lease. A task whose agent wrote its
+        result is left for the restart of that supervisor (`factory up` restarts it) or `factory resume`."""
+        dead = {r["id"]: r for r in presence.records(self.lay.agents) if not r["alive"] and r["id"] != self.agent_id}
+        for rec in dead.values():
+            if rec.get("agent_pid"):
+                presence.kill_orphan_agent(rec, AGENT_GRACE_S)
+        if not dead:
+            return
+        for t in self.bb.read()["tasks"]:
+            tid, holder, status = t["id"], t["claimed_by"], t["status"]
+            if status not in tasks.CLAIMED or holder not in dead or presence.is_alive(self.lay.agents, holder):
+                continue
+            wt = self.lay.task_wt(tid)
+            if (wt / results.RESULT_FILE).exists() or self.lay.result_stash(tid).exists():
+                continue
+            if wt.exists():
+                if status == tasks.IN_PROGRESS:
+                    gitops.commit_all(wt, f"{tid}: travail interrompu (superviseur {holder} mort)")
+                else:
+                    gitops.discard_changes(wt)
+            with self.bb.modify() as s:
+                t2 = tasks.get(s, tid)
+                if (t2["status"], t2["claimed_by"]) != (status, holder) or presence.is_alive(self.lay.agents, holder):
+                    continue
+                if status == tasks.IN_PROGRESS:
+                    t2["attempt"] -= 1
+                tasks.move(s, t2, tasks.TODO if status == tasks.IN_PROGRESS else tasks.TO_REVIEW, self.agent_id,
+                           f"superviseur {holder} mort : tâche rendue sans compter d'essai")
+            self.log(f"{tid} : superviseur {holder} mort, tâche rendue sans compter d'essai")
+
     # ---- state helpers ----------------------------------------------------
 
     def _apply(self, tid: str, expected: str, fn: Callable[[dict, dict], None]) -> bool:
@@ -489,8 +613,9 @@ class Supervisor:
     # ---- agent execution --------------------------------------------------
 
     def _run_agent(self, prompt: str, task: dict, wt: Path, result_path: Path,
-                   timeout_minutes: int | None = None) -> tuple[int, bool]:
-        cmd = self.cfg.agent_command(self.role, self.lay.root)
+                   timeout_minutes: int | None = None, extra_args: tuple[str, ...] = (),
+                   label: str = "") -> tuple[int, bool]:
+        cmd = self.cfg.agent_command(self.role, self.lay.root) + list(extra_args)
         env = config.scrub_env(dict(os.environ), self.cfg.secret_env, self.cfg.env_allow.get(self.role.provider, ())) | {
             # Some CLIs (opencode) take their working directory from $PWD, not from the process cwd:
             # an inherited PWD (the project root) would make the agent work outside its worktree.
@@ -502,10 +627,10 @@ class Supervisor:
             "FACTORY_ATTEMPT": str(task["attempt"]),
             "FACTORY_RESULT_FILE": str(result_path),
             "FACTORY_ARTIFACT": task.get("artifact") or "",
-        }
+        } | self._slot_env()
         self.lay.logs.mkdir(parents=True, exist_ok=True)
         stamp = time.strftime("%Y%m%dT%H%M%S")
-        log_path = self.lay.logs / f"{task['id']}.{self.role.name}.a{task['attempt']}.{stamp}.log"
+        log_path = self.lay.logs / f"{task['id']}.{self.role.name}.a{task['attempt']}.{stamp}{label}.log"
         self._agent_log = log_path
         self._checkpoint()     # a stop asked while preparing: launch nothing
         with open(log_path, "w", encoding="utf-8") as log:
@@ -517,6 +642,7 @@ class Supervisor:
             except FileNotFoundError as e:
                 raise ProviderUnavailable(f"CLI introuvable : {cmd[0]}") from e
             self._agent_running = True
+            started = time.monotonic()
             if self._presence:   # lets a restarted supervisor kill this agent if we die without stopping it
                 self._presence.update(task=task["id"], agent_pid=proc.pid, agent_start=presence.process_start(proc.pid),
                                       agent_since=presence.now_iso())
@@ -534,6 +660,7 @@ class Supervisor:
                 raise
             finally:
                 self._agent_running = False
+                self._agent_elapsed = time.monotonic() - started
                 if self._presence:
                     self._presence.update(agent_pid=None, agent_start=None)
 
@@ -566,6 +693,65 @@ class Supervisor:
         self.log(f"{what} : limite du fournisseur — {line} — {pause}")
         self._error("rate_limited", f"{line} — {pause}")
 
+    def _start_failed(self, result_path: Path, timed_out: bool) -> str | None:
+        if timed_out or result_path.exists() or rate_limit_message(self._agent_log):
+            return None
+        return start_failure(self._agent_log, self._agent_elapsed)
+
+    def _pause_after_start_failure(self, why: str) -> None:
+        """The CLI did not start: the machine or the provider is struggling. Back off, longer each time."""
+        self._start_failures += 1
+        minutes = min(2 ** self._start_failures, 30)
+        self._local_pause = time.monotonic() + minutes * 60
+        self._error("agent_start_failed", f"{why} — superviseur en pause {minutes} min")
+        self.log(f"la CLI de l'agent n'a pas démarré ({why[:120]}) : tâche rendue, pause {minutes} min")
+
+    def _after_agent(self, task: dict, wt: Path, result_path: Path, code: int, timed_out: bool,
+                     expected: str, back: str) -> bool:
+        """Between the agent and its result: True when the task was handed back (the CLI never started).
+        An agent that exited normally without its result file is asked once, in its own session, to write it."""
+        why = self._start_failed(result_path, timed_out)
+        if why:
+            self._pause_after_start_failure(why)
+            self._undo_claim(task["id"], expected, back, f"la CLI de l'agent n'a pas démarré : {why[:150]}")
+            return True
+        resume = (self.cfg.resume_args or {}).get(self.role.provider)
+        if code == 0 and not timed_out and resume and not result_path.exists() \
+                and not rate_limit_message(self._agent_log):
+            self.log(f"{task['id']} : agent sorti sans fichier résultat, relance dans sa session pour l'écrire")
+            prompt = prompts.result_reminder(self.role, task, str(result_path))
+            self._run_agent(prompt, task, wt, result_path, min(15, self.role.timeout_minutes), resume, ".relance")
+        if result_path.exists():
+            self._start_failures = 0
+        return False
+
+    def _post_worktree_failed(self, tid: str, out: str) -> None:
+        """post_worktree failed in a new worktree. Its half-done install is removed (the branch stays), so
+        the next attempt installs again. Killed or out of time (machine saturated): handed back without
+        counting the attempt, at most max_attempts times; any other failure blocks the task."""
+        self._drop_worktree(tid)
+        reason = f"post_worktree a échoué (environnement) :\n{out}"
+        if not RESOURCE_FAILURE.search(out):
+            self._block(tid, tasks.IN_PROGRESS, reason, "environment")
+            return
+        self._error("environment", reason)
+        self._local_pause = time.monotonic() + LOCAL_PAUSE_S
+        n = []
+
+        def fn(s: dict, t: dict) -> None:
+            t["env_failures"] = t.get("env_failures", 0) + 1
+            n.append(t["env_failures"])
+            if t["env_failures"] >= self.cfg.max_attempts:
+                t["feedback"].append({"attempt": t["attempt"], "by": self.agent_id, "reason": reason})
+                tasks.move(s, t, tasks.BLOCKED, self.agent_id, f"post_worktree tué {t['env_failures']} fois")
+            else:
+                t["attempt"] -= 1
+                tasks.move(s, t, tasks.TODO, self.agent_id, "post_worktree tué (machine saturée) : tâche rendue")
+
+        self._apply(tid, tasks.IN_PROGRESS, fn)
+        self.log(f"{tid} : post_worktree tué ou en timeout ({n[0] if n else '?'}/{self.cfg.max_attempts}) : "
+                 f"worktree supprimé, tâche rendue, pause {LOCAL_PAUSE_S // 60} min")
+
     # ---- doer -------------------------------------------------------------
 
     def _work(self, task: dict) -> None:
@@ -577,10 +763,9 @@ class Supervisor:
             self._block(tid, tasks.IN_PROGRESS, f"création du worktree impossible : {e}", "environment")
             return
         if created and self.cfg.post_worktree:
-            with self._finishing():      # an install cut short would be taken as done by the next attempt
-                ok, out = self._shell(self.cfg.post_worktree, wt)
+            ok, out = self._install(wt)
             if not ok:
-                self._block(tid, tasks.IN_PROGRESS, f"post_worktree a échoué (environnement) :\n{out}", "environment")
+                self._post_worktree_failed(tid, out)
                 return
         if not created and not gitops.sync_with(wt, self.cfg.integration_branch):
             self.log(f"{tid} : conflit en synchronisant avec l'intégration, poursuite sur l'ancienne base")
@@ -592,11 +777,14 @@ class Supervisor:
         prompt = prompts.doer_prompt(self.cfg, self.role, task, str(result_path), tasks.pipeline(state),
                                      tasks.effective_protected(state, self.cfg.protected), self._notes())
         try:
-            _, timed_out = self._run_agent(prompt, task, wt, result_path)
+            code, timed_out = self._run_agent(prompt, task, wt, result_path)
         except ProviderUnavailable as e:
             self._error("provider_unavailable", str(e))
             self._undo_claim(tid, tasks.IN_PROGRESS, tasks.TODO)
             raise SystemExit(f"[{self.agent_id}] {e}") from e
+        if self._after_agent(task, wt, result_path, code, timed_out, tasks.IN_PROGRESS, tasks.TODO):
+            gitops.commit_all(wt, f"{tid}: travail interrompu (CLI non démarrée)")
+            return
         self._finish_work(task, wt, self._stash_result(tid, result_path) or self.lay.result_stash(tid), timed_out)
 
     def _finish_work(self, task: dict, wt: Path, result_path: Path, timed_out: bool) -> None:
@@ -682,7 +870,7 @@ class Supervisor:
                 return
         checks = tasks.effective_checks(task, self.cfg.checks)
         if checks:
-            ok, out = self._shell(checks, wt)
+            ok, out = self._check(checks, wt)
             gitops.remove_untracked(wt)
             if not ok:
                 self._error("checks_failed", f"`{checks}` :\n{out}")
@@ -737,7 +925,7 @@ class Supervisor:
 
     def _run_inputs(self, task: dict, wt: Path, commands, env_allow, timeout_minutes: int, label: str) -> list[dict]:
         results_ = []
-        env = config.scrub_env(dict(os.environ), self.cfg.secret_env, env_allow)
+        env = config.scrub_env(dict(os.environ), self.cfg.secret_env, env_allow) | self._slot_env()
         limit = max(4000, self.cfg.review_diff_limit // 2)
         for i, raw in enumerate(commands, 1):
             cmd = raw.replace("{base}", self.cfg.integration_branch)
@@ -773,11 +961,14 @@ class Supervisor:
         prompt = prompts.review_prompt(self.cfg, self.role, task, str(result_path), stat, diff,
                                        tasks.pipeline(self.bb.read()), tool_inputs, self._notes())
         try:
-            _, timed_out = self._run_agent(prompt, task, wt, result_path)
+            code, timed_out = self._run_agent(prompt, task, wt, result_path)
         except ProviderUnavailable as e:
             self._error("provider_unavailable", str(e))
             self._undo_claim(tid, tasks.REVIEWING, tasks.TO_REVIEW)
             raise SystemExit(f"[{self.agent_id}] {e}") from e
+        if self._after_agent(task, wt, result_path, code, timed_out, tasks.REVIEWING, tasks.TO_REVIEW):
+            gitops.discard_changes(wt)
+            return
         self._finish_review(task, wt, self._stash_result(tid, result_path) or self.lay.result_stash(tid), timed_out)
 
     def _finish_review(self, task: dict, wt: Path, result_path: Path, timed_out: bool) -> None:
@@ -843,7 +1034,7 @@ class Supervisor:
                 gitops.reset_to(integ, before)   # task stays APPROVED: the merge is retried once the env is fixed
                 self._current = None
                 return False
-            ok, out = self._shell(cmd, integ)
+            ok, out = self._check(cmd, integ)
             gitops.remove_untracked(integ)
         except BaseException:
             gitops.reset_to(integ, before)   # never leave an unverified merge behind
@@ -876,7 +1067,7 @@ class Supervisor:
             return False
         cmd, integ = self.cfg.final_checks, self.lay.integration_wt
         self.log(f"checks finaux : `{cmd}`")
-        ok, out = self._shell(cmd, integ)
+        ok, out = self._check(cmd, integ)
         gitops.remove_untracked(integ)
         if not ok:
             self._error("final_checks_failed", f"`{cmd}` :\n{out}")
@@ -943,6 +1134,14 @@ class Supervisor:
                 tasks.hand_back_audit(s, self.agent_id, str(e))
             raise SystemExit(f"[{self.agent_id}] {e}") from e
 
+        why = self._start_failed(result_path, timed_out)
+        if why:
+            self._pause_after_start_failure(why)
+            with self.bb.modify() as s:
+                tasks.hand_back_audit(s, self.agent_id, f"la CLI de l'agent n'a pas démarré : {why[:150]}")
+            gitops.discard_changes(wt)
+            shutil.rmtree(scratch, ignore_errors=True)
+            return True
         error, parsed = None, None
         try:
             parsed = results.parse_audit(results.load(result_path))

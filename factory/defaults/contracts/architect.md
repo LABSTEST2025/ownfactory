@@ -21,7 +21,9 @@ The architecture, in the document named in HOW TO FINISH:
    command listed in your task (`checks`, `integration_checks`, `final_checks`): for each command, the
    tools it runs and their thresholds — format and lint (e.g. ruff, eslint), type checking (pyright,
    tsc), unit tests with coverage (pytest/vitest, e.g. 80 %), import rules (below), security patterns
-   (semgrep), duplication (jscpd), end-to-end (playwright) where relevant. Fast sensors go behind
+   (semgrep), duplication (jscpd), end-to-end (playwright) where relevant. Tests and servers that open
+   ports derive them from `FACTORY_PORT_BASE` (a range of `FACTORY_PORT_SPAN` ports reserved per
+   concurrent worktree, with a default outside the factory): checks of several tasks run at once. Fast sensors go behind
    `checks`, slow ones behind `final_checks`. Name the orchestration file that wires them (Makefile,
    lefthook.yml) and the config file of each tool. Use only tools the project can install itself
    (dev dependencies, lockfile) or that are present on the machine (`command -v`); list missing ones as

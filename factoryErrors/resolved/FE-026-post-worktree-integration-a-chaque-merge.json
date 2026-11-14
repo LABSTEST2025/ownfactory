@@ -1,7 +1,7 @@
 {
   "id": "FE-026",
   "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13",
-  "status": "open",
+  "status": "fixed",
   "severity": "low",
   "component": "factory/supervisor.py (_prepare_integration)",
   "observed_at": "2026-11-14T09:27Z",
@@ -14,5 +14,6 @@
   "impact": "Merges lents (sérialisés sous le verrou de merge), mémoire et disque sollicités pour rien.",
   "workaround": null,
   "proposed_fix": "Mémoriser l'empreinte des fichiers de dépendances (package-lock.json, agent/uv.lock, ou `[factory] post_worktree_inputs`) dans .factory/integration-deps.sha et ne relancer post_worktree que si elle change (ou si l'installation précédente a échoué).",
-  "fixed_in": null
+  "fixed_in": "software-factory (commit de ce correctif)",
+  "fix": "_prepare_integration ne relance post_worktree que si l'empreinte (commande + fichiers de dépendances suivis : `post_worktree_inputs`, défaut package.json, lockfiles, pyproject.toml, requirements*.txt…) diffère de celle de la dernière installation réussie (.factory/integration-deps.sha) ; sans fichier de dépendances, il tourne toujours. Test : tests/test_resources.py."
 }

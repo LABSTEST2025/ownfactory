@@ -302,9 +302,31 @@ avec `--roles coder=3`). `factory status` liste les superviseurs, et signale ceu
   `factory stop --after-task` laisse finir la tâche en cours.
 - **Reprise** : au démarrage, un superviseur arrête l'agent qu'un prédécesseur du même identifiant a laissé
   tourner (mort par `kill -9`, machine saturée…), puis traite le résultat qu'il a écrit, ou rend la tâche.
-  Sans redémarrage de cet identifiant, le bail (`lease_minutes`) rend la tâche.
+  `factory up` relance après 10 s un superviseur mort (au plus 5 fois par heure) ; entre-temps, les autres
+  superviseurs rendent ses tâches sans compter d'essai, sans attendre le bail (sauf celles dont l'agent a
+  écrit son résultat : traité à son redémarrage, ou par `factory resume`).
 - Checks, outils de revue et `post_worktree` tournent eux aussi dans leur propre groupe de processus :
   un timeout ou un arrêt tue aussi leurs enfants (serveurs, navigateurs).
+
+### Ressources de la machine
+
+- **Installations et checks limités** : `max_parallel_installs` (défaut 1) `post_worktree` à la fois, dans
+  les worktrees des tâches comme dans l'intégration ; `max_parallel_checks` (défaut : sans limite) pour
+  `checks`, `integration_checks` et `final_checks`. Les autres attendent leur tour.
+- **Installation tuée** (code 137, `Killed`, mémoire ou disque saturés, timeout) : le worktree à moitié
+  installé est supprimé (branche gardée), la tâche rendue sans compter d'essai, le superviseur fait une pause
+  de 5 min ; au bout de `max_attempts` fois, BLOCKED. Un autre échec de `post_worktree` bloque la tâche.
+- **Intégration** : `post_worktree` n'y est relancé que si les fichiers de dépendances ont changé depuis la
+  dernière installation réussie (`post_worktree_inputs`, défaut : package.json, lockfiles, pyproject.toml…).
+- **Ports** : chaque superviseur a un emplacement `FACTORY_SLOT` et une plage `FACTORY_PORT_BASE` …
+  `+ FACTORY_PORT_SPAN - 1` (`port_base`, `port_span`), exportés aux agents, checks et `post_worktree` ;
+  les contrats demandent aux agents et à l'architecte d'en dériver tout port de test.
+- **Agent sorti sans fichier résultat** (code 0) : relancé une fois dans sa session (`resume_args` du
+  provider, ex. `["--continue"]`) avec un prompt court qui ne demande que le résultat. Sans `resume_args`,
+  la tentative compte.
+- **CLI qui n'a pas démarré** (« did not start within », ECONNREFUSED, ou sortie muette en moins de 60 s) :
+  tâche rendue sans compter d'essai ni de revue invalide, superviseur en pause 2, 4, 8… min (erreur
+  `agent_start_failed`).
 
 ### Interventions humaines
 

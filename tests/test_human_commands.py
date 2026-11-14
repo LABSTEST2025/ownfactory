@@ -121,17 +121,16 @@ class HumanCommandsTest(unittest.TestCase):
         self.sup("reviewer").run_once()
         self.assertEqual(self.task()["status"], tasks.MERGED)
 
-    def test_release_after_a_failed_post_worktree_rebuilds_the_worktree(self):
+    def test_release_after_a_failed_post_worktree_reinstalls_the_worktree(self):
         marker = self.tmp / "installed"
         self.set_factory(post_worktree=f"test -e {marker}")
         self.init()
         self.sup("planner").run_once()
         self.assertEqual(self.task()["status"], tasks.BLOCKED)
         wt = self.lay().task_wt("P1")
-        self.assertTrue(wt.exists())
+        self.assertFalse(wt.exists())                          # half-done install removed at once (branch kept)
         marker.touch()                                         # the human fixed the environment
-        self.assertIn("worktree supprimé", "\n".join(project.release(self.repo, "P1")))
-        self.assertFalse(wt.exists())
+        project.release(self.repo, "P1")
         self.assertEqual((self.task()["status"], self.task()["attempt"]), (tasks.TODO, 0))
         self.sup("planner").run_once()                         # post_worktree runs again, and passes
         self.assertEqual((self.task()["status"], self.task()["attempt"]), (tasks.TO_REVIEW, 1))

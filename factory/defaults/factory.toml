@@ -58,6 +58,20 @@ protected = [
 # tâche renvoyée ; "off".
 suppressions = "review"
 post_worktree = ""          # préparation de chaque worktree neuf, ex. "uv sync" ou "npm ci"
+# Ressources de la machine, partagées par tous les superviseurs du run (0 = sans limite). Une installation
+# (npm ci, uv sync, navigateurs) prend mémoire et disque : au-delà, la machine sature et les installations
+# sont tuées. Un post_worktree tué ou en timeout rend la tâche sans compter d'essai (worktree réinstallé).
+max_parallel_installs = 1   # post_worktree en même temps (worktrees des tâches et intégration)
+max_parallel_checks = 0     # checks, integration_checks, final_checks en même temps
+# L'intégration ne relance post_worktree avant ses checks que si ces fichiers ont changé depuis la dernière
+# installation réussie (motifs, depuis la racine). Vide : les fichiers de dépendances usuels (package.json,
+# lockfiles npm/pnpm/yarn, pyproject.toml, uv.lock, poetry.lock, requirements*.txt, Cargo.lock, go.sum…).
+# post_worktree_inputs = ["package-lock.json", "agent/uv.lock"]
+# Ports : chaque superviseur a un emplacement (FACTORY_SLOT = 0, 1, 2…) et une plage de ports réservée,
+# FACTORY_PORT_BASE = port_base + port_span × FACTORY_SLOT, exportés aux agents, checks et post_worktree.
+# Les tests qui ouvrent des ports doivent s'en servir, sinon deux checks en parallèle se les disputent.
+port_base = 20000
+port_span = 100
 # Worktree d'une tâche supprimé dès son merge (place disque : node_modules, .venv…). Sa branche reste :
 # une phase renvoyée par `factory revise` retrouve un worktree neuf. true : les garder pour inspection.
 keep_merged_worktrees = false
@@ -128,6 +142,10 @@ skills_flag = "--plugin-dir"   # option qui charge UN dossier de skill pour la s
 # Arguments ajoutés quand le projet a un .env, pour en interdire la lecture ({path} = son chemin absolu ;
 # `//` = chemin absolu dans les règles de permission de claude).
 deny_read_args = ["--disallowedTools", "Read(/{path})"]
+# Arguments qui reprennent la dernière session de l'agent dans ce worktree : sorti sans écrire son fichier
+# résultat, l'agent est relancé UNE fois avec un prompt court lui demandant de l'écrire (sans eux, une
+# nouvelle session reçoit ce prompt et le diff du travail). opencode : ["--continue"].
+resume_args = ["--continue"]
 
 [providers.codex]
 command = ["codex", "exec", "--sandbox", "workspace-write", "-"]

@@ -1,7 +1,7 @@
 {
   "id": "FE-019",
   "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13",
-  "status": "open",
+  "status": "fixed",
   "severity": "medium",
   "component": "factory/supervisor.py (revue, ProviderUnavailable)",
   "observed_at": "2026-11-14T08:32Z",
@@ -15,5 +15,6 @@
   "impact": "Chaque occurrence consomme une revue invalide (max_attempts) : la tâche peut passer BLOCKED alors que personne ne l'a relue.",
   "workaround": null,
   "proposed_fix": "Reconnaître les échecs de démarrage (« did not start within », « ECONNREFUSED », « spawn … ENOENT », sortie vide en moins de N secondes) comme provider_unavailable transitoire : tâche rendue sans compter, courte pause, puis nouvel essai.",
-  "fixed_in": null
+  "fixed_in": "software-factory (commit de ce correctif)",
+  "fix": "start_failure() : « did not start within », « failed to start », ECONNREFUSED, « spawn … ENOENT », ou sortie vide en moins de 60 s sans résultat → erreur `agent_start_failed` (famille environnement), tâche rendue sans compter d'essai ni de revue invalide (audit : sans compter), superviseur en pause 2, 4, 8, 16, 30 min (remise à zéro au premier résultat). Tests : tests/test_resources.py."
 }

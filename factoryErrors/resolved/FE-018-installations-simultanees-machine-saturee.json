@@ -1,7 +1,7 @@
 {
   "id": "FE-018",
   "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13",
-  "status": "workaround",
+  "status": "fixed",
   "severity": "high",
   "component": "factory/supervisor.py (_work, _prepare_integration), factory/cli.py (cmd_up)",
   "observed_at": "2026-11-14T08:30Z",
@@ -16,5 +16,6 @@
   "impact": "Tâches bloquées ou figées pour une cause qui n'est pas la leur ; ralentit tout le run et toutes les commandes (voir FE-019).",
   "workaround": "post_worktree enveloppé dans `flock $HOME/.cache/resumebuilder-install.lock` (+ `npm ci --prefer-offline`) dans .factory-config/factory.toml et .factory/config.toml ; tâches remises en TODO sans tentative et worktrees à moitié installés supprimés.",
   "proposed_fix": "1) Sémaphore de la factory pour post_worktree et les checks (`[factory] max_parallel_installs = 1`, `max_parallel_checks`), par verrou fichier dans .factory/. 2) Un échec de post_worktree pour cause de ressources (code 137/Killed, timeout) : rendre la tâche (TODO sans tentative) avec pause, pas BLOCKED ; supprimer le worktree incomplet pour qu'il soit réinstallé (aujourd'hui, un worktree existant ne repasse jamais par post_worktree). 3) Battement de cœur des superviseurs (fichier .factory/agents/<id>.alive mis à jour) : `factory status` signale un superviseur mort, et ses tâches sont rendues sans attendre le bail. 4) `factory up` relance un superviseur qui meurt.",
-  "fixed_in": null
+  "fixed_in": "software-factory (commit de ce correctif)",
+  "fix": "1) Sémaphores par fichiers de verrou (.factory/slots/) : `max_parallel_installs` (défaut 1) pour post_worktree (tâches et intégration), `max_parallel_checks` (défaut sans limite). 2) post_worktree tué/timeout/mémoire/disque : worktree supprimé (branche gardée), tâche rendue sans compter d'essai, pause locale 5 min, BLOCKED après max_attempts ; tout autre échec bloque toujours, worktree supprimé aussi. 3) Registre des superviseurs (FE-021) : les autres superviseurs rendent les tâches d'un superviseur mort sans attendre le bail (agent orphelin tué ; une tâche avec résultat attend son redémarrage ou `factory resume`). 4) `factory up` relance un superviseur mort après 10 s, au plus 5 fois par heure. Tests : tests/test_resources.py."
 }

@@ -1,7 +1,7 @@
 {
   "id": "FE-017",
   "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13",
-  "status": "open",
+  "status": "fixed",
   "severity": "medium",
   "component": "factory/supervisor.py (_work), contrats coder / CORE",
   "observed_at": "2026-11-13T21:19Z",
@@ -14,5 +14,6 @@
   "impact": "Tentative gaspillée (sur 3), temps et crédits doublés ; avec un modèle peu discipliné, risque de BLOCKED sur un travail correct.",
   "workaround": null,
   "proposed_fix": "Si l'agent sort en code 0 sans fichier résultat (et sans timeout ni limite de fournisseur), relancer UNE fois la même session avec un prompt court : « Ton travail est terminé ? Écris maintenant uniquement le JSON résultat dans <chemin> » (opencode : `opencode run --continue` ou `--session <id>` ; claude : `--continue`). Option provider `resume_args`. Ne compter une tentative qu'après cet échec. Renforcer aussi le contrat : rappeler l'écriture du résultat en toute dernière ligne du prompt.",
-  "fixed_in": null
+  "fixed_in": "software-factory (commit de ce correctif)",
+  "fix": "Agent sorti en code 0 sans fichier résultat (sans timeout, limite ni échec de démarrage) : relancé UNE fois avec les `resume_args` du provider (défaut claude : [\"--continue\"]) et un prompt court (prompts.result_reminder) qui ne demande que le résultat, ou rien si le travail n'est pas fini ; log `.relance.log`. Sans resume_args, comportement inchangé. Prompts doer/reviewer : l'écriture du résultat est rappelée comme dernière action. Tests : tests/test_resources.py."
 }

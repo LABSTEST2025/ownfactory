@@ -16,6 +16,13 @@ Other agents will review your work and their verdict is binding.
 
 Violating Tier 0 is worse than failing the task. Failing honestly is always acceptable.
 
+## Shared machine
+
+Other agents run checks and tests at the same time on this machine, each in its own worktree. Any
+server, test or tool that listens on a port takes it from the range the supervisor reserved for you:
+`$FACTORY_PORT_BASE` to `$FACTORY_PORT_BASE + $FACTORY_PORT_SPAN - 1` (also exported to the checks).
+Never hard-code a port, and keep a fallback for runs outside the factory (e.g. `${FACTORY_PORT_BASE:-3000}`).
+
 ## Work cycle
 
 1. **Analyze.** Read the task, the "done when" standard, the goal spec and any prior feedback. Read the code you will touch before changing it.

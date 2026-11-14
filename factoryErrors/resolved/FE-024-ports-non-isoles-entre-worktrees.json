@@ -1,7 +1,7 @@
 {
   "id": "FE-024",
   "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13",
-  "status": "workaround",
+  "status": "fixed",
   "severity": "medium",
   "component": "factory/supervisor.py (environnement des checks et des agents)",
   "observed_at": "2026-11-13T21:40Z",
@@ -14,5 +14,6 @@
   "impact": "Échecs intermittents non liés au code, qui consomment des tentatives ; frein à l'augmentation du nombre de coders.",
   "workaround": "Projet : e2e/ports.ts décale tous les ports de E2E_PORT_OFFSET, dérivé du répertoire du checkout s'il est absent (40 valeurs : ~2,5 % de collision pour deux tâches).",
   "proposed_fix": "Le superviseur exporte FACTORY_SLOT (index unique du worktree actif, 0..N) et FACTORY_PORT_BASE (plage réservée, ex. 20000 + 100 × slot) aux agents et aux checks ; le contrat de l'architecte demande de l'utiliser pour tout port de test ; le CORE le rappelle aux coders.",
-  "fixed_in": null
+  "fixed_in": "software-factory (commit de ce correctif)",
+  "fix": "Chaque superviseur tient un emplacement (.factory/slots/port-N.lock, le plus petit libre) : FACTORY_SLOT, FACTORY_PORT_BASE = port_base + port_span × slot, FACTORY_PORT_SPAN exportés aux agents, checks, post_worktree et outils de revue (un superviseur ne lance qu'une chose à la fois). CORE et contrat de l'architecte demandent d'en dériver tout port de test. Tests : tests/test_resources.py."
 }

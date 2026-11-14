@@ -151,7 +151,8 @@ def doer_prompt(cfg: Config, role: Role, task: dict, result_path: str, steps: li
         "- Do NOT commit or change branches: the supervisor commits your changes when you stop." + checks + "\n"
         f"- Throwaway files (screenshots, films, experiments) go in `{SCRATCH_DIRNAME}/`: it is never committed.\n"
         f"- Before you stop, write ONLY this JSON object to `{result_path}`:\n\n```json\n{schema}\n```\n"
-        "- Without a valid result file your attempt counts as failed."
+        "- Without a valid result file your attempt counts as failed: writing it is ALWAYS your last action, "
+        "after the checks, even when nothing else is left to say."
     )
     return "\n\n".join(p for p in [_header(cfg, role, task, steps), _notes(notes), _feedback(task), finish] if p)
 
@@ -212,9 +213,24 @@ def review_prompt(cfg: Config, role: Role, task: dict, result_path: str, stat: s
         "- Do NOT modify any file: changes are discarded and your verdict ignored.\n"
         + (f"- Mechanical checks `{effective_checks(task, cfg.checks)}` already passed.\n"
            if effective_checks(task, cfg.checks) else "") +
-        f"- Before you stop, write ONLY this JSON object to `{result_path}`:\n\n```json\n{REVIEW_SCHEMA}\n```"
+        f"- Before you stop, write ONLY this JSON object to `{result_path}`:\n\n```json\n{REVIEW_SCHEMA}\n```\n"
+        "- Without it your review is void: writing it is ALWAYS your last action."
     )
     return "\n\n".join(s for s in sections if s)
+
+
+def result_reminder(role: Role, task: dict, result_path: str) -> str:
+    """Short prompt continuing an agent's session that ended without its result file."""
+    if role.kind == "reviewer":
+        schema, what = REVIEW_SCHEMA, "your verdict"
+    else:
+        schema, what = (DOER_PLAN_SCHEMA if task["kind"] == "plan" else DOER_CODE_SCHEMA), "your result"
+    return (f"# RESULT FILE MISSING — task {task['id']}\n\n"
+            f"Your previous run on this task ended without writing {what} to `{result_path}`; the supervisor "
+            "found no file. Do NOT start new work and do not change other files.\n"
+            f"- If your work is finished and validated as your contract requires, write now ONLY this JSON object "
+            f"to `{result_path}`, reporting truthfully what you did and verified:\n\n```json\n{schema}\n```\n"
+            "- If it is not finished, write nothing: the attempt will be retried.")
 
 
 AUDIT_RESULT_SCHEMA = """{

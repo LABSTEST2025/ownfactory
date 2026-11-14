@@ -19,6 +19,8 @@ FAKE_MINOR=1 : approving reviewers add one minor finding (except on followup-N t
 - security audit (FACTORY_TASK_KIND=security-audit): writes findings.json (high + needs_validation + rejected)
   and REPORT.md in the output directory named in the prompt; FAKE_AUDIT_BAD=1 writes no findings.json,
   FAKE_AUDIT_TAMPER=1 also edits a tracked file.
+FAKE_NO_START=1 : the CLI fails to start (message, exit 1); FAKE_SILENT=1 : exits at once without a word.
+FAKE_FORGET_RESULT=1 : works, says so, but writes no result file, unless the prompt is the supervisor's reminder.
 FAKE_SLEEP=<seconds> makes every role wait that long before working (to stop or kill its supervisor meanwhile).
 FAKE_PROMPT_DIR=<dir> saves (with the argv and the environment variable names) each prompt as <dir>/<task-id>.<role>.txt.
 """
@@ -38,6 +40,12 @@ if os.path.realpath(os.environ.get("PWD", "")) != os.path.realpath(os.getcwd()):
 if os.environ.get("FAKE_RATE_LIMIT") == os.environ.get("FACTORY_ROLE"):
     print("You've hit your 5-hour limit · resets 2:30pm (UTC)")
     sys.exit(1)
+if os.environ.get("FAKE_NO_START"):
+    print("claude did not start within 30 seconds")
+    sys.exit(1)
+if os.environ.get("FAKE_SILENT"):
+    sys.exit(0)
+forget = os.environ.get("FAKE_FORGET_RESULT") and "RESULT FILE MISSING" not in prompt
 role = os.environ["FACTORY_ROLE"]
 task_id = os.environ["FACTORY_TASK_ID"]
 artifact = os.environ.get("FACTORY_ARTIFACT")
@@ -115,4 +123,7 @@ else:
             data["findings"] = [{"severity": "minor", "file": f"{task_id}.txt:1", "issue": f"{role} nit on {task_id}",
                                  "fix": "tidy"}]
 
+if forget:
+    print("all done, checks are green")
+    sys.exit(0)
 result.write_text(json.dumps(data))
