@@ -1,0 +1,19 @@
+{
+  "id": "FE-019",
+  "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13",
+  "status": "open",
+  "severity": "medium",
+  "component": "factory/supervisor.py (revue, ProviderUnavailable)",
+  "observed_at": "2026-11-14T08:32Z",
+  "title": "« claude did not start within 30 seconds » compté comme une revue invalide",
+  "symptom": "Deux revues de P1-ui-kit (08:32 et 08:33) échouent avant de commencer : opencode/claude-agent n'a pas démarré en 30 s sur une machine saturée. Le superviseur les enregistre comme invalid_review (fichier résultat absent).",
+  "root_cause": "Seuls les messages de limite de fournisseur sont reconnus ; un échec de démarrage de la CLI est traité comme une faute de l'agent.",
+  "evidence": [
+    "/home/hermes/coding/resumeBuilder/.factory/logs/P1-ui-kit.reviewer.a1.20261114T081009.log",
+    "/home/hermes/coding/resumeBuilder/.factory/logs/P1-ui-kit.reviewer.a1.20261114T083236.log"
+  ],
+  "impact": "Chaque occurrence consomme une revue invalide (max_attempts) : la tâche peut passer BLOCKED alors que personne ne l'a relue.",
+  "workaround": null,
+  "proposed_fix": "Reconnaître les échecs de démarrage (« did not start within », « ECONNREFUSED », « spawn … ENOENT », sortie vide en moins de N secondes) comme provider_unavailable transitoire : tâche rendue sans compter, courte pause, puis nouvel essai.",
+  "fixed_in": null
+}

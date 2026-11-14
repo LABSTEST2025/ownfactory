@@ -1,0 +1,20 @@
+{
+  "id": "FE-018",
+  "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13",
+  "status": "workaround",
+  "severity": "high",
+  "component": "factory/supervisor.py (_work, _prepare_integration), factory/cli.py (cmd_up)",
+  "observed_at": "2026-11-14T08:30Z",
+  "title": "Installations simultanées sans limite de ressources : machine saturée, npm tué, superviseur mort sans que personne le voie",
+  "symptom": "Le 2026-11-14 vers 08:10-08:40, sur 2 vCPU / 7 Go : `npm ci` de P1-client-store tué (Killed, OOM), `npm ci` de P1-next-server-core en timeout après 30 min, charge moyenne à 16, et le superviseur coder-2 a disparu en laissant P1-next-server-core IN_PROGRESS.",
+  "root_cause": "post_worktree (npm ci : 1,7 Go de node_modules, uv sync, Chromium) tourne dans chaque nouveau worktree et désormais aussi dans l'intégration avant chaque merge (FE-016), sans aucune limite de concurrence. Un échec de post_worktree est classé BLOCKED (le humain doit `unblock`, et la tentative est comptée). Aucun mécanisme ne détecte qu'un superviseur a disparu : sa tâche attend l'expiration du bail (2 h).",
+  "evidence": [
+    "/home/hermes/coding/resumeBuilder/.factory/errors/20261114T083006-430470459-P1-client-store-environment.json",
+    "/home/hermes/coding/resumeBuilder/.factory/errors/20261114T083721-000147179-P1-next-server-core-environment.json",
+    "uptime : load average 16.57 (moyenne 15 min) à 08:58"
+  ],
+  "impact": "Tâches bloquées ou figées pour une cause qui n'est pas la leur ; ralentit tout le run et toutes les commandes (voir FE-019).",
+  "workaround": "post_worktree enveloppé dans `flock $HOME/.cache/resumebuilder-install.lock` (+ `npm ci --prefer-offline`) dans .factory-config/factory.toml et .factory/config.toml ; tâches remises en TODO sans tentative et worktrees à moitié installés supprimés.",
+  "proposed_fix": "1) Sémaphore de la factory pour post_worktree et les checks (`[factory] max_parallel_installs = 1`, `max_parallel_checks`), par verrou fichier dans .factory/. 2) Un échec de post_worktree pour cause de ressources (code 137/Killed, timeout) : rendre la tâche (TODO sans tentative) avec pause, pas BLOCKED ; supprimer le worktree incomplet pour qu'il soit réinstallé (aujourd'hui, un worktree existant ne repasse jamais par post_worktree). 3) Battement de cœur des superviseurs (fichier .factory/agents/<id>.alive mis à jour) : `factory status` signale un superviseur mort, et ses tâches sont rendues sans attendre le bail. 4) `factory up` relance un superviseur qui meurt.",
+  "fixed_in": null
+}
