@@ -1,0 +1,18 @@
+{
+  "id": "FE-030",
+  "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13 (factory c7b5313)",
+  "status": "open",
+  "severity": "low",
+  "component": "factory/cli.py (cmd_up)",
+  "observed_at": "2026-11-15T07:27Z",
+  "title": "`factory up` n'écrit son journal que sur la sortie standard",
+  "symptom": ".factory/up.log n'est plus écrit depuis le 14/11 10:30 : `factory up` a été relancé sans `| tee`, ses messages (revues, merges, pauses) ne sont plus que dans la fenêtre tmux, sans historique consultable.",
+  "root_cause": "La journalisation des superviseurs dépend de la redirection choisie au lancement (FE-014 a corrigé la mise en mémoire tampon, pas l'absence de fichier).",
+  "evidence": [
+    "/home/hermes/coding/resumeBuilder/.factory/up.log (dernière ligne 2026-11-14 10:30:32)"
+  ],
+  "impact": "Historique du run perdu à la fermeture du terminal ; diagnostic a posteriori impossible sans .factory/logs (agents seulement).",
+  "workaround": "Lancer `factory up 2>&1 | tee -a .factory/up.log`.",
+  "proposed_fix": "`factory up` et `factory agent` écrivent toujours aussi dans .factory/supervisors.log (rotation simple), archivé par `factory clean` ; `factory log [-f] [--id X]` pour le lire.",
+  "fixed_in": null
+}

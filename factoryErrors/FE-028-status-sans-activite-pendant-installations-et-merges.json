@@ -1,0 +1,18 @@
+{
+  "id": "FE-028",
+  "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13 (factory c7b5313)",
+  "status": "open",
+  "severity": "medium",
+  "component": "factory/supervisor.py (fichier de présence .factory/agents/<id>.json), factory/cli.py (status)",
+  "observed_at": "2026-11-14T13:55Z",
+  "title": "`factory status` affiche « en attente de travail » pendant les installations, les checks et les merges",
+  "symptom": "À 13:55, les 9 superviseurs étaient « en attente de travail » alors que coder-2 exécutait `npm ci` (post_worktree de followup-1), coder-1 attendait le verrou d'installation et reviewer-1 exécutait `make check` dans l'intégration (merge de P1-a2ui-catalog).",
+  "root_cause": "Le fichier de présence ne renseigne task/agent_pid qu'autour de l'appel de l'agent ; post_worktree, attente de verrou, checks, integration_checks et merge n'y sont pas reflétés.",
+  "evidence": [
+    "/home/hermes/coding/resumeBuilder/.factory/agents/*.json à 13:55 (task: null) ; processus npm ci (cwd worktrees/followup-1) et make check (cwd worktrees/_integration) au même moment"
+  ],
+  "impact": "L'humain croit la factory inactive ou bloquée, et risque de redémarrer en pleine opération ; diagnostic par ps/readlink nécessaire.",
+  "workaround": "ps + readlink /proc/<pid>/cwd.",
+  "proposed_fix": "Champ `activity` (installation | attente du verrou d'installation/de checks/de merge | checks | revue | merge | pause provider) avec la tâche et l'heure de début, mis à jour à chaque étape ; affiché par `factory status`.",
+  "fixed_in": null
+}

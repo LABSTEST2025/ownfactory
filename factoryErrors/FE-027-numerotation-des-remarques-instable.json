@@ -1,0 +1,19 @@
+{
+  "id": "FE-027",
+  "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13 (factory c7b5313)",
+  "status": "open",
+  "severity": "critical",
+  "component": "factory/tasks.py (minor_findings, dismiss_findings, create_followup), factory/cli.py (findings)",
+  "observed_at": "2026-11-15T07:30Z",
+  "title": "Les numéros des remarques changent quand une tâche se merge hors de l'ordre du plan : écarts et suivis s'appliquent à d'autres remarques",
+  "symptom": "Lors du 3e tri (2026-11-15), 17 remarques déjà traitées sont réapparues sous de nouveaux numéros (#42-#45, #64-#68, #95-#101), et 16 remarques jamais examinées sont affichées comme écartées (avec la note d'écart d'une autre remarque) ou confiées à un suivi qui ne les couvre pas : #34-#37 (P1-next-server-core) marquées « followup-1 » alors que followup-1 portait sur agent-fetch ; #51-#55 (P1-agent-chat) marquées followup-3 ou écartées ; #56-#62 (P1-agent-api) écartées avec des notes sur l'architecture, #61 marquée followup-4. Parmi elles, des sujets réels (corps de POST /offer/analyze lu sans limite, MemorySaver qui garde tous les CV en mémoire, « Who can exploit it: any web page… »).",
+  "root_cause": "minor_findings() numérote dans l'ordre de state['tasks'] en sautant les tâches non MERGED (commentaire : « new tasks append, so numbers stay stable »). Mais les tâches se mergent dans l'ordre des dépendances et des revues, pas dans l'ordre du plan : une tâche placée tôt dans la liste et mergée tard insère ses remarques au milieu et décale toutes les suivantes. Les décisions (state['dismissed'][].findings, state['followups'][].findings) ne stockent que des numéros.",
+  "evidence": [
+    "/home/hermes/coding/resumeBuilder/.factory/state.json : dismissed/followups (numéros) ; ordre des merges : next-server-core (6e du plan) mergée le 14/11 à 14:18, agent-chat 14:27, agent-api 14:49, après le tri de 13:50 et celui de 14:23",
+    "factory findings --json du 2026-11-15 07:30 : #51 (agent-chat) affiché « followup-3 » alors que followup-3 a été créé pour les remarques d'a2ui-catalog (aujourd'hui #64, #67, #68)"
+  ],
+  "impact": "Perte silencieuse de remarques de revue et d'audit (dont de sécurité) ; notes d'écart fausses dans l'historique ; doublons qui font refaire le tri ; un `followup N` peut confier à un coder une remarque que l'humain n'a jamais lue.",
+  "workaround": "Les tâches followup elles-mêmes copient le texte des remarques à leur création : ce qui a été corrigé correspond bien aux décisions prises. Trier seulement quand plus aucune tâche du plan ne peut se merger, ou re-vérifier le texte des remarques fermées après chaque merge.",
+  "proposed_fix": "Identifier chaque remarque par une empreinte stable (tâche, tentative, rôle, fichier, hash du texte ; pour l'audit, son fingerprint) stockée dans les décisions ; numéroter dans l'ordre de merge (événements MERGED), ou attribuer le numéro une fois pour toutes à l'apparition de la remarque et le persister. Migration : convertir les décisions existantes en empreintes en rejouant l'ordre des merges ; signaler les décisions dont la remarque a changé. Test : merger une tâche placée avant d'autres déjà mergées ne change ni les numéros ni l'état des remarques existantes.",
+  "fixed_in": null
+}

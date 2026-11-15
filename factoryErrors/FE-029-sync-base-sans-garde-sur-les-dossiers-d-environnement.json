@@ -1,0 +1,18 @@
+{
+  "id": "FE-029",
+  "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13 (factory c7b5313)",
+  "status": "open",
+  "severity": "low",
+  "component": "factory/project.py (sync_base), factory/gitops.py",
+  "observed_at": "2026-11-14T13:45Z",
+  "title": "`factory sync-base` accepte une branche qui commite des chemins d'environnement (node_modules, .venv) et casse l'intégration",
+  "symptom": "Une branche humaine contenait par erreur des liens symboliques commités `node_modules` et `agent/.venv` : le merge a remplacé le .venv réel de l'intégration, post_worktree a échoué (« Too many levels of symbolic links »), sync-base a annulé le merge mais l'intégration a perdu son .venv (réinstallé au sync suivant).",
+  "root_cause": "Aucune vérification du contenu de la branche avant le merge ; les chemins ignorés de l'intégration ne sont pas protégés.",
+  "evidence": [
+    "/home/hermes/coding/resumeBuilder/.factory/errors/20261114T134512-785434981-none-environment.json"
+  ],
+  "impact": "Intégration à réinstaller, merges en pause ; l'erreur est humaine mais facile à commettre en réutilisant les dépendances de l'intégration.",
+  "workaround": "Reconstruire la branche sans les liens.",
+  "proposed_fix": "Refuser (ou demander --force) une branche qui ajoute des fichiers suivis sous des chemins ignorés par l'intégration ou sous node_modules/, .venv/, venv/, __pycache__/ ; même contrôle pour les tâches (protected_violations).",
+  "fixed_in": null
+}
