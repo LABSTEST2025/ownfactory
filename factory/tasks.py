@@ -7,7 +7,9 @@ make a task jump from TODO to MERGED.
 
 from __future__ import annotations
 
+import hashlib
 import io
+import json
 import os
 import re
 import tokenize
@@ -165,11 +167,15 @@ def move(state: dict, task: dict, to: str, actor: str, note: str = "") -> None:
     frm = task["status"]
     if (frm, to) not in ALLOWED:
         raise TransitionError(f"{task['id']} : transition {frm} -> {to} interdite")
+    if to == MERGED:
+        _migrate_findings(state)        # before the merge changes what the former numbering showed
     task["status"] = to
     if to not in CLAIMED:
         task["claimed_by"] = None
         task["claimed_at"] = None
     state["events"].append({"at": now_iso(), "task": task["id"], "from": frm, "to": to, "by": actor, "note": note})
+    if to == MERGED:
+        number_findings(state)
 
 
 def _claim(task: dict, agent_id: str) -> None:
@@ -654,42 +660,175 @@ def recheck(state: dict, actor: str) -> None:
                             "note": "checks finaux relancés"})
 
 
-def minor_findings(state: dict) -> list[dict]:
-    """Non-blocking findings of the approvals that led to each merge, numbered from 1 in task order
-    (new tasks append, so numbers stay stable). `followup`: the follow-up task created for it, if any."""
-    handled = {n: f["id"] for f in state.get("followups") or [] for n in f["findings"]}
-    dismissed = {n: d["note"] for d in state.get("dismissed") or [] for n in d["findings"]}
-    out = []
-    audit = state.get("audit") or {}
+def _finding_key(*parts: str) -> str:
+    return hashlib.sha1(json.dumps(parts, ensure_ascii=False).encode()).hexdigest()[:16]
 
-    def add(task: str, role: str, severity: str, file: str, issue: str, fix: str) -> None:
-        n = len(out) + 1
-        out.append({"n": n, "task": task, "role": role, "severity": severity, "file": file, "issue": issue.strip(),
-                    "fix": fix.strip(), "followup": handled.get(n), "dismissed": dismissed.get(n)})
 
-    # every audit report, past ones included, at the place it had when it ran: numbers stay stable
-    audits = [a for a in [*(state.get("past_audits") or []), audit] if a.get("after_tasks") is not None]
+def _merged_at(state: dict) -> dict[str, str]:
+    """Time each task last became MERGED (events in order, ISO timestamps compare as strings)."""
+    out: dict[str, str] = {}
+    for e in state.get("events") or []:
+        if e.get("to") == MERGED and e.get("from") != MERGED and e.get("task"):
+            out[e["task"]] = e["at"]
+    return out
 
-    def add_audits(position: int) -> None:
-        for k, a in enumerate(audits):
-            if a["after_tasks"] == position:
-                label = AUDIT_ID if k == 0 else f"{AUDIT_ID}-{k + 1}"
-                for f in a.get("findings") or []:
-                    add(label, a.get("role") or "security-auditor", f["severity"], f["file"], f["issue"], f["fix"])
 
-    for i, t in enumerate(state["tasks"]):
-        add_audits(i)
-        if t["status"] != MERGED:
-            continue
+def _audit_runs(state: dict) -> list[tuple[str, dict]]:
+    """Every audit report, past ones included, with its label (audit, audit-2…)."""
+    audits = [a for a in [*(state.get("past_audits") or []), state.get("audit") or {}]
+              if a.get("after_tasks") is not None]
+    return [(AUDIT_ID if k == 0 else f"{AUDIT_ID}-{k + 1}", a) for k, a in enumerate(audits)]
+
+
+def _audit_times(state: dict) -> dict[str, str]:
+    """Time each audit report was retained. Reports without findings are not kept, so the most recent
+    DONE events go with the most recent reports."""
+    done = [e["at"] for e in state.get("events") or [] if e.get("task") == AUDIT_ID and e.get("to") == DONE]
+    return dict(zip([lab for lab, _ in _audit_runs(state)][::-1], done[::-1]))
+
+
+def _collect_findings(state: dict, merged: set[str] | None = None, audit_labels: set[str] | None = None,
+                      legacy_order: bool = False) -> list[dict]:
+    """Non-blocking findings of the approvals that led to each merge, and the audit reports, each with a
+    stable `key` (source, attempt, role, file, text: it never depends on where it sits in a list).
+    `merged`/`audit_labels`: the sources to take (default: those merged / retained now). `legacy_order`: the
+    order of the former numbering (task list order, audits at the position they ran): used only to migrate."""
+    merged = {t["id"] for t in state["tasks"] if t["status"] == MERGED} if merged is None else merged
+    runs = [(lab, a) for lab, a in _audit_runs(state) if audit_labels is None or lab in audit_labels]
+    seen: dict[str, int] = {}
+    out: list[dict] = []
+
+    def add(key: str, task: str, role: str, severity: str, file: str, issue: str, fix: str) -> None:
+        seen[key] = seen.get(key, 0) + 1
+        if seen[key] > 1:                   # the same text twice in one review: still two findings
+            key = f"{key}-{seen[key]}"
+        out.append({"key": key, "task": task, "role": role, "severity": severity, "file": file,
+                    "issue": issue.strip(), "fix": fix.strip()})
+
+    def add_audit(label: str, a: dict) -> None:
+        role = a.get("role") or "security-auditor"
+        for f in a.get("findings") or []:
+            ident = f.get("fingerprint") or _finding_key(f["file"], f["issue"].strip())
+            add(_finding_key(AUDIT_ID, a.get("run_dir") or label, ident), label, role, f["severity"], f["file"],
+                f["issue"], f["fix"])
+
+    def add_task(t: dict) -> None:
         for r in t.get("reviews") or []:
             if r.get("attempt") != t["attempt"]:
                 continue        # approvals of an earlier attempt (merge undone by the integration checks)
             for f in r.get("findings") or []:
                 if f.get("severity", "major") != "minor":
                     continue
-                add(t["id"], r["role"], "minor", f.get("file") or "", f["issue"], f.get("fix") or "")
-    add_audits(len(state["tasks"]))
+                add(_finding_key(t["id"], str(t["attempt"]), r["role"], f.get("file") or "", f["issue"].strip()),
+                    t["id"], r["role"], "minor", f.get("file") or "", f["issue"], f.get("fix") or "")
+
+    if legacy_order:
+        for i, t in enumerate(state["tasks"]):
+            for lab, a in runs:
+                if a["after_tasks"] == i:
+                    add_audit(lab, a)
+            if t["id"] in merged:
+                add_task(t)
+        for lab, a in runs:
+            if a["after_tasks"] >= len(state["tasks"]):
+                add_audit(lab, a)
+        return out
+    # order of appearance: merges and audits by time (a source without a time comes last, in list order)
+    when, audit_at = _merged_at(state), _audit_times(state)
+    sources = [(when.get(t["id"], "~"), i, "t", t) for i, t in enumerate(state["tasks"]) if t["id"] in merged]
+    sources += [(audit_at.get(lab, "~"), len(state["tasks"]) + k, "a", (lab, a)) for k, (lab, a) in enumerate(runs)]
+    for _, _, kind, src in sorted(sources, key=lambda x: (x[0], x[1])):
+        add_task(src) if kind == "t" else add_audit(*src)
     return out
+
+
+def number_findings(state: dict) -> None:
+    """Give every finding that has none yet the next number, once and for all (stored in the state). Called
+    under the state lock whenever findings may appear (merge, audit) or be decided on (followup, dismiss)."""
+    _migrate_findings(state)
+    numbers = state["finding_numbers"]
+    nxt = max(numbers.values(), default=0) + 1
+    for f in _collect_findings(state):
+        if f["key"] not in numbers:
+            numbers[f["key"]] = nxt
+            nxt += 1
+
+
+def _legacy_numbers(state: dict, upto: int) -> dict[int, str]:
+    """The numbers the former numbering showed just before event `upto`: tasks merged then, in list order."""
+    status: dict[str, str] = {}
+    for e in state["events"][:upto]:
+        if e.get("task") and e.get("to"):
+            status[e["task"]] = e["to"]
+    merged = {tid for tid, st in status.items() if st == MERGED}
+    at = state["events"][upto]["at"] if upto < len(state["events"]) else "~"
+    audits = {lab for lab, t in _audit_times(state).items() if t <= at}
+    found = _collect_findings(state, merged=merged, audit_labels=audits, legacy_order=True)
+    return {n: f["key"] for n, f in enumerate(found, 1)}
+
+
+def _decision_event(state: dict, d: dict) -> int | None:
+    """Index of the event a decision recorded when it was taken (dismissal or follow-up creation)."""
+    nums = ", ".join(f"#{n}" for n in d["findings"])
+    for i, e in enumerate(state.get("events") or []):
+        if "id" in d:
+            if e.get("task") == d["id"] and e.get("from") is None:
+                return i
+        elif e.get("task") is None and e.get("at") == d.get("at") \
+                and (e.get("note") or "").startswith(f"remarques écartées : {nums} — "):
+            return i
+    return None
+
+
+def _migrate_findings(state: dict) -> None:
+    """State written by the former numbering (decisions stored as numbers only): replay each decision against
+    the numbers shown when it was taken, freeze the numbers shown now, and say which findings were mislabelled."""
+    if "finding_numbers" in state:
+        return
+    decisions = [*(state.get("dismissed") or []), *(state.get("followups") or [])]
+    lost = []
+    for d in decisions:
+        if "keys" in d:
+            continue
+        i = _decision_event(state, d)
+        shown = _legacy_numbers(state, i) if i is not None else {}
+        d["keys"] = [shown[n] for n in d["findings"] if n in shown]
+        lost += [n for n in d["findings"] if n not in shown]
+    before = {n: f["key"] for n, f in enumerate(_collect_findings(state, legacy_order=True), 1)}
+    state["finding_numbers"] = {k: n for n, k in before.items()}
+    if not decisions:
+        return
+    closed_keys = {k for d in decisions for k in d["keys"]}
+    closed_then = {n for d in decisions for n in d["findings"]}
+    reopened = sorted(n for n, k in before.items() if n in closed_then and k not in closed_keys)
+    reclosed = sorted(n for n, k in before.items() if n not in closed_then and k in closed_keys)
+    note = "numérotation des remarques figée (FE-027)"
+    if reopened:
+        note += " ; affichées à tort comme traitées, rouvertes : " + ", ".join(f"#{n}" for n in reopened)
+    if reclosed:
+        note += " ; déjà traitées sous un autre numéro, refermées : " + ", ".join(f"#{n}" for n in reclosed)
+    if lost:
+        note += " ; décisions dont la remarque est introuvable : " + ", ".join(f"#{n}" for n in sorted(set(lost)))
+    state["events"].append({"at": now_iso(), "task": None, "from": None, "to": None, "by": "factory", "note": note})
+
+
+def minor_findings(state: dict) -> list[dict]:
+    """Non-blocking findings (approvals of merged work, audit reports) with their number, given once when the
+    finding appears and never changed (FE-027: decisions are stored by `key`, never by position).
+    `followup`: the follow-up task created for it, if any; `dismissed`: the reason it was closed, if so."""
+    state = json.loads(json.dumps(state)) if "finding_numbers" not in state else state
+    _migrate_findings(state)        # read-only callers: in memory (written for real at the next modification)
+    numbers = state["finding_numbers"]
+    handled = {k: f["id"] for f in state.get("followups") or [] for k in f.get("keys") or []}
+    dismissed = {k: d["note"] for d in state.get("dismissed") or [] for k in d.get("keys") or []}
+    nxt = max(numbers.values(), default=0) + 1
+    out = []
+    for f in _collect_findings(state):
+        n = numbers.get(f["key"])
+        if n is None:                   # not numbered yet (read before the next write): after the others
+            n, nxt = nxt, nxt + 1
+        out.append({"n": n, **f, "followup": handled.get(f["key"]), "dismissed": dismissed.get(f["key"])})
+    return sorted(out, key=lambda f: f["n"])
 
 
 def is_open(finding: dict) -> bool:
@@ -710,15 +849,19 @@ def dismiss_findings(state: dict, numbers: list[int], note: str, actor: str) -> 
     """Human: close minor findings without a task (duplicate, already fixed, accepted risk), with a reason."""
     if not note.strip():
         raise TransitionError("écarter une remarque exige une raison (--note)")
-    _check_open({f["n"]: f for f in minor_findings(state)}, numbers)
+    number_findings(state)
+    found = {f["n"]: f for f in minor_findings(state)}
+    _check_open(found, numbers)
     chosen = sorted(set(numbers))
-    state.setdefault("dismissed", []).append({"findings": chosen, "note": note.strip(), "by": actor, "at": now_iso()})
+    state.setdefault("dismissed", []).append({"findings": chosen, "keys": [found[n]["key"] for n in chosen],
+                                              "note": note.strip(), "by": actor, "at": now_iso()})
     state["events"].append({"at": now_iso(), "task": None, "from": None, "to": None, "by": actor,
                             "note": "remarques écartées : " + ", ".join(f"#{n}" for n in chosen) + f" — {note.strip()}"})
 
 
 def create_followup(state: dict, numbers: list[int], note: str, actor: str) -> str:
     """Human: turn minor findings into one code task. Reopens a finished goal (final checks run again)."""
+    number_findings(state)
     findings = {f["n"]: f for f in minor_findings(state)}
     _check_open(findings, numbers)
     followups = state.setdefault("followups", [])
@@ -737,7 +880,7 @@ def create_followup(state: dict, numbers: list[int], note: str, actor: str) -> s
         extra_reviews=sorted({f["role"] for f in chosen}),
     )
     state["tasks"].append(task)
-    followups.append({"id": tid, "findings": [f["n"] for f in chosen]})
+    followups.append({"id": tid, "findings": [f["n"] for f in chosen], "keys": [f["key"] for f in chosen]})
     final = state.get("final") or {}
     if final.get("required"):
         final["status"], final["fixes"] = PENDING, 0
@@ -844,6 +987,7 @@ def record_audit(state: dict, agent_id: str, role: str, run_dir: str, summary: s
     _audit_event(state, a, DONE, agent_id, f"{len(findings)} résultat(s) à trier")
     a.update(status=DONE, claimed_by=None, claimed_at=None, run_dir=run_dir, summary=summary, complete=complete,
              findings=findings, role=role, after_tasks=len(state["tasks"]))
+    number_findings(state)
 
 
 def accept_audit(state: dict, actor: str) -> None:

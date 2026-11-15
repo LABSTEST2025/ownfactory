@@ -209,6 +209,7 @@ class Supervisor:
         self._announced_pause: datetime | None = None
         self._integration_env_pause: float = 0.0   # monotonic time until which merges wait (broken environment)
         self._presence: presence.Presence | None = None
+        self._doing: list[tuple[str, str | None, str]] = []   # activity stack (what, task, since), shown by status
         self._old_handlers: dict[int, object] = {}
         self._stop_signal: str | None = None    # set by the first stop signal
         self._busy = 0                          # > 0 while processing a finished agent's result: a first signal waits
@@ -309,7 +310,7 @@ class Supervisor:
         held = [copy.deepcopy(t) for t in s["tasks"] if t["status"] in tasks.CLAIMED and t["claimed_by"] == self.agent_id]
         audit = s.get("audit") or {}
         if audit.get("status") == tasks.RUNNING and audit.get("claimed_by") == self.agent_id:
-            with file_lock(self.lay.merge_lock):
+            with self._merge_lock("reprise de l'audit", tasks.AUDIT_ID):
                 gitops.discard_changes(self.lay.integration_wt)
                 with self.bb.modify() as s2:
                     tasks.hand_back_audit(s2, self.agent_id, "superviseur redémarré : audit rendu sans perdre d'essai")
@@ -385,21 +386,59 @@ class Supervisor:
             return {"OPENCODE_CONFIG_DIR": str(d)}
         return {}
 
+    def _task_id(self) -> str | None:
+        if self._task:
+            return self._task.get("id")
+        return self._current[0] if self._current else None
+
+    def _show_activity(self) -> None:
+        if not self._presence:
+            return
+        what, tid, since = self._doing[-1] if self._doing else (None, None, None)
+        self._presence.update(activity=what, activity_task=tid, activity_since=since)
+
+    @contextlib.contextmanager
+    def _activity(self, what: str, task_id: str | None = None):
+        """What the supervisor is doing outside the agent (FE-028), for `factory status`."""
+        self._doing.append((what, task_id or self._task_id(), presence.now_iso()))
+        self._show_activity()
+        try:
+            yield
+        finally:
+            self._doing.pop()
+            self._show_activity()
+
+    @contextlib.contextmanager
+    def _merge_lock(self, what: str, task_id: str | None = None):
+        """The merge lock, showing the wait for it, then `what` while it is held."""
+        with contextlib.ExitStack() as stack:
+            with self._activity("attente du verrou de merge", task_id):
+                stack.enter_context(file_lock(self.lay.merge_lock))
+            stack.enter_context(self._activity(what, task_id))
+            yield
+
     def _shell(self, command: str, cwd: Path) -> tuple[bool, str]:
         """Project commands (checks, format, post_worktree) run agent-written code: no secrets for them."""
         return run_shell(command, cwd, env=config.scrub_env(dict(os.environ), self.cfg.secret_env) | self._slot_env())
 
     def _limited(self, name: str, limit: int):
-        return slots.limited(self.lay.dir / "slots", name, limit,
-                             on_wait=lambda: self.log(f"en attente d'un créneau {name} (max {limit} à la fois)"))
+        def on_wait() -> None:
+            self.log(f"en attente d'un créneau {name} (max {limit} à la fois)")
+            if self._presence:
+                self._presence.update(activity=f"attente d'un créneau {name}")
+        return slots.limited(self.lay.dir / "slots", name, limit, on_wait=on_wait)
 
     def _install(self, cwd: Path) -> tuple[bool, str]:
-        with self._limited("install", self.cfg.max_parallel_installs):
+        where = "l'intégration" if cwd == self.lay.integration_wt else "le worktree"
+        what = f"installation (post_worktree) dans {where}"
+        with self._activity(what), self._limited("install", self.cfg.max_parallel_installs), self._activity(what):
             with self._finishing():      # an install cut short would be taken as done by the next attempt
                 return self._shell(self.cfg.post_worktree, cwd)
 
     def _check(self, command: str, cwd: Path) -> tuple[bool, str]:
-        with self._limited("checks", self.cfg.max_parallel_checks):
+        where = "l'intégration" if cwd == self.lay.integration_wt else "le worktree"
+        with self._activity(f"checks dans {where}"), self._limited("checks", self.cfg.max_parallel_checks), \
+                self._activity(f"checks dans {where} : {command[:60]}"):
             return self._shell(command, cwd)
 
     def _deps_fingerprint(self, wt: Path) -> str | None:
@@ -465,7 +504,7 @@ class Supervisor:
         self.log(f"configuration rechargée{change}")
         return True
 
-    def merge_base(self, ref: str, run_checks: bool = True) -> str:
+    def merge_base(self, ref: str, run_checks: bool = True, force: bool = False) -> str:
         """`factory sync-base`: merge a commit from outside the factory (the project's main branch) into the
         integration, under the merge lock, then check it like any merge. Raises GitError (merge undone) on a
         conflict or failing checks. Returns the merge commit, or "" if the integration already had it."""
@@ -473,7 +512,14 @@ class Supervisor:
         sha = gitops.git(root, "rev-parse", "--verify", f"{ref}^{{commit}}").stdout.strip()
         if gitops.is_ancestor(root, sha, self.cfg.integration_branch):
             return ""
-        with file_lock(self.lay.merge_lock):
+        env = gitops.environment_paths(integ, gitops.added_files(integ, "HEAD", sha))
+        if env and not force:
+            raise gitops.GitError(
+                f"{ref} commite des chemins d'environnement (installés ou ignorés par l'intégration) : "
+                + ", ".join(env[:20]) + (" …" if len(env) > 20 else "")
+                + f"\nils remplaceraient les installations de l'intégration. Retirez-les de la branche "
+                  f"(`git rm -r --cached …`), ou `factory sync-base {ref} --force` s'ils doivent vraiment être suivis.")
+        with self._merge_lock(f"synchronisation avec {ref}"):
             before = gitops.head(integ)
             ok, info = gitops.merge_branch(integ, sha, f"factory: synchronisation avec {ref}")
             if not ok:
@@ -551,8 +597,10 @@ class Supervisor:
             self._handle_crash(e)
             return held  # False when nothing was held: the caller sleeps instead of crash-looping
         finally:
+            self._doing.clear()
             if self._presence:
-                self._presence.update(task=None, agent_pid=None, agent_start=None)
+                self._presence.update(task=None, agent_pid=None, agent_start=None, activity=None, activity_task=None,
+                                      activity_since=None)
 
     def _handle_crash(self, exc: Exception) -> None:
         self.crashed = True
@@ -597,8 +645,12 @@ class Supervisor:
             if paused != self._announced_pause:
                 self._announced_pause = paused
                 self.log(f"provider {self.role.provider} en pause jusqu'à {paused:%Y-%m-%d %H:%M} UTC : aucun agent lancé")
+            if self._presence:
+                self._presence.update(paused_until=f"{paused:%Y-%m-%d %H:%M} UTC")
             # merging approved work launches no agent
             return self.role.kind == "reviewer" and self._finish_pending_merges()
+        if self._announced_pause and self._presence:
+            self._presence.update(paused_until=None)
         self._announced_pause = None
         if self.cfg.audit.enabled and self.role.name == self.cfg.audit.role and self._run_audit():
             return True
@@ -914,6 +966,14 @@ class Supervisor:
             protected = tasks.effective_protected(self.bb.read(), self.cfg.protected)
             touched = tasks.protected_violations(gitops.changed_files(wt, self.cfg.integration_branch),
                                                  protected, task.get("allow_protected", []))
+            env = gitops.environment_paths(wt, gitops.added_files(wt, self.cfg.integration_branch))
+            if env:
+                msg = ("tu as commité des chemins d'environnement (dépendances installées, fichiers ignorés par le "
+                       "projet) : " + ", ".join(env[:20]) + ". Retire-les du suivi (`git rm -r --cached …`) sans "
+                       "toucher à l'installation : ils remplaceraient celle de l'intégration.")
+                self._error("environment_path", msg)
+                self._reject(tid, tasks.IN_PROGRESS, msg)
+                return
             if touched:
                 msg = ("tu as modifié des fichiers protégés (configuration des checks), que ta tâche n'est pas "
                        "autorisée à changer : " + ", ".join(touched[:20]) + ". Rends-leur leur contenu d'origine "
@@ -1126,7 +1186,7 @@ class Supervisor:
         """Once every task is merged, run the final checks on the integration (any supervisor does it)."""
         if not tasks.final_due(self.bb.read()):
             return False
-        with file_lock(self.lay.merge_lock):
+        with self._merge_lock("checks finaux"):
             if not tasks.final_due(self.bb.read()):
                 return False
             with self._finishing():
@@ -1165,7 +1225,7 @@ class Supervisor:
         self.log(f"audit de sécurité : tentative {audit['attempt']} (profil {a_cfg.profile})")
         wt = self.lay.integration_wt
         try:
-            with file_lock(self.lay.merge_lock):     # nothing merges while the audit reads the tree
+            with self._merge_lock("audit de sécurité", tasks.AUDIT_ID):   # nothing merges while it reads the tree
                 try:
                     return self._audit_in(wt, pseudo, audit, spec, docs)
                 except Stopping:
@@ -1285,7 +1345,7 @@ class Supervisor:
         return any([self._merge(tid) for tid in pending])
 
     def _merge(self, tid: str) -> bool:
-        with self._finishing(), file_lock(self.lay.merge_lock):
+        with self._finishing(), self._merge_lock("merge dans l'intégration", tid):
             if tasks.get(self.bb.read(), tid)["status"] != tasks.APPROVED:
                 return False
             task = tasks.get(self.bb.read(), tid)

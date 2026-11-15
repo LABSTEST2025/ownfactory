@@ -99,6 +99,7 @@ elif role == "coder":
     if task_id.startswith("final-"):
         Path("FIXED").write_text("fixed\n")
     if os.environ.get("FAKE_TOUCH"):
+        Path(os.environ["FAKE_TOUCH"]).parent.mkdir(parents=True, exist_ok=True)
         Path(os.environ["FAKE_TOUCH"]).write_text("check: true\n")
     if os.environ.get("FAKE_SUPPRESS"):
         Path(f"{task_id}.py").write_text("import os\nx = 1  # noqa: E501\n")

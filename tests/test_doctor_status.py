@@ -2,11 +2,15 @@
 
 import contextlib
 import io
+import shutil
 import subprocess
+import tempfile
+import threading
 import unittest
+from pathlib import Path
 from unittest import mock
 
-from factory import cli, config, doctor, project, tasks
+from factory import cli, config, doctor, project, runlog, tasks
 from factory.layout import Layout
 from factory.supervisor import Supervisor
 
@@ -138,3 +142,26 @@ class StatusWaitingTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class JournalTest(unittest.TestCase):
+    """FE-030: the supervisors' journal exists whatever the terminal does with their output."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir)
+
+    def test_entries_by_supervisor_rotation_and_follow(self):
+        path = self.dir / "supervisors.log"
+        runlog.append(path, runlog.stamp("coder-1", "P1-a : soumis\nsuite du message"))
+        runlog.append(path, runlog.stamp("up", "coder-1 mort (code 1)"))
+        self.assertEqual(runlog.tail(path, 0, "coder-1")[1], "suite du message")
+        self.assertEqual(len(runlog.tail(path, 0, "up")), 1)
+        with mock.patch.object(runlog, "MAX_BYTES", 10):
+            runlog.append(path, runlog.stamp("reviewer-1", "merge"))
+        self.assertTrue(path.with_name("supervisors.log.1").exists())
+        self.assertEqual(len(runlog.tail(path, 0)), 4)                     # the rotated file is read too
+        lines = runlog.follow(path, "reviewer-1", poll_s=0.01)
+        threading.Timer(0.1, lambda: runlog.append(path, runlog.stamp("reviewer-1", "nouveau"))).start()
+        self.assertTrue(next(lines).endswith("[reviewer-1] nouveau"))
+        lines.close()

@@ -1,7 +1,7 @@
 {
   "id": "FE-030",
   "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13 (factory c7b5313)",
-  "status": "open",
+  "status": "fixed",
   "severity": "low",
   "component": "factory/cli.py (cmd_up)",
   "observed_at": "2026-11-15T07:27Z",
@@ -14,5 +14,6 @@
   "impact": "Historique du run perdu à la fermeture du terminal ; diagnostic a posteriori impossible sans .factory/logs (agents seulement).",
   "workaround": "Lancer `factory up 2>&1 | tee -a .factory/up.log`.",
   "proposed_fix": "`factory up` et `factory agent` écrivent toujours aussi dans .factory/supervisors.log (rotation simple), archivé par `factory clean` ; `factory log [-f] [--id X]` pour le lire.",
-  "fixed_in": null
+  "fixed_in": "software-factory (commit de ce correctif)",
+  "fix": "`factory up` et `factory agent` écrivent toujours aussi dans .factory/supervisors.log (factory/runlog.py : verrou, rotation à 20 Mo vers .1), avant d'afficher : un terminal fermé ne perd plus de ligne ; archivé par `factory clean`. `factory log [-f] [--id X] [-n N]` le lit. Test : tests/test_doctor_status.py (JournalTest)."
 }

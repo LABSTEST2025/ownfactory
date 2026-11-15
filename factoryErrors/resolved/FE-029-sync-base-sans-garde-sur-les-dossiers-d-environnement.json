@@ -1,7 +1,7 @@
 {
   "id": "FE-029",
   "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13 (factory c7b5313)",
-  "status": "open",
+  "status": "fixed",
   "severity": "low",
   "component": "factory/project.py (sync_base), factory/gitops.py",
   "observed_at": "2026-11-14T13:45Z",
@@ -14,5 +14,6 @@
   "impact": "Intégration à réinstaller, merges en pause ; l'erreur est humaine mais facile à commettre en réutilisant les dépendances de l'intégration.",
   "workaround": "Reconstruire la branche sans les liens.",
   "proposed_fix": "Refuser (ou demander --force) une branche qui ajoute des fichiers suivis sous des chemins ignorés par l'intégration ou sous node_modules/, .venv/, venv/, __pycache__/ ; même contrôle pour les tâches (protected_violations).",
-  "fixed_in": null
+  "fixed_in": "software-factory (commit de ce correctif)",
+  "fix": "`merge_base` (sync-base) refuse, sauf `--force`, une ref qui ajoute des fichiers suivis sous node_modules/, .venv/, venv/, __pycache__/ ou ignorés par l'intégration (`git check-ignore --no-index`) ; une tâche qui en commite est renvoyée (erreur `environment_path`). Tests : tests/test_run_admin.py, tests/test_end_to_end.py."
 }

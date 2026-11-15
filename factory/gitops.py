@@ -135,6 +135,28 @@ def changed_files(wt: Path, base: str) -> list[str]:
     return [l for l in git(wt, "diff", "--name-only", f"{base}...HEAD").stdout.splitlines() if l]
 
 
+def added_files(wt: Path, base: str, ref: str = "HEAD") -> list[str]:
+    """Paths `ref` adds (or turns into a link) since it forked from `base`."""
+    return [l for l in git(wt, "diff", "--name-only", "--no-renames", "--diff-filter=AT", f"{base}...{ref}").stdout.splitlines() if l]
+
+
+# Directories a project installs into, never committed (FE-029): a committed one (often a symlink to the
+# integration's) replaces the real install of every worktree it reaches.
+ENV_DIRS = ("node_modules", ".venv", "venv", "__pycache__")
+
+
+def environment_paths(wt: Path, files: list[str]) -> list[str]:
+    """Among `files`, those under an install directory or that `wt`'s ignore rules exclude."""
+    env = [f for f in files if any(part in ENV_DIRS for part in f.split("/"))]
+    rest = [f for f in files if f not in env]
+    ignored = []
+    if rest:
+        p = subprocess.run(["git", "check-ignore", "--no-index", "--stdin"], cwd=wt, input="\n".join(rest) + "\n",
+                           capture_output=True, text=True)
+        ignored = [l for l in p.stdout.splitlines() if l] if p.returncode in (0, 1) else []
+    return sorted({*env, *ignored})
+
+
 def added_lines(wt: Path, base: str) -> list[tuple[str, int, str]]:
     """(file, line number, text) of every line the worktree branch added since it forked from `base`."""
     out, path, line = [], None, 0

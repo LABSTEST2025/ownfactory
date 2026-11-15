@@ -1,7 +1,7 @@
 {
   "id": "FE-027",
   "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13 (factory c7b5313)",
-  "status": "open",
+  "status": "fixed",
   "severity": "critical",
   "component": "factory/tasks.py (minor_findings, dismiss_findings, create_followup), factory/cli.py (findings)",
   "observed_at": "2026-11-15T07:30Z",
@@ -15,5 +15,6 @@
   "impact": "Perte silencieuse de remarques de revue et d'audit (dont de sécurité) ; notes d'écart fausses dans l'historique ; doublons qui font refaire le tri ; un `followup N` peut confier à un coder une remarque que l'humain n'a jamais lue.",
   "workaround": "Les tâches followup elles-mêmes copient le texte des remarques à leur création : ce qui a été corrigé correspond bien aux décisions prises. Trier seulement quand plus aucune tâche du plan ne peut se merger, ou re-vérifier le texte des remarques fermées après chaque merge.",
   "proposed_fix": "Identifier chaque remarque par une empreinte stable (tâche, tentative, rôle, fichier, hash du texte ; pour l'audit, son fingerprint) stockée dans les décisions ; numéroter dans l'ordre de merge (événements MERGED), ou attribuer le numéro une fois pour toutes à l'apparition de la remarque et le persister. Migration : convertir les décisions existantes en empreintes en rejouant l'ordre des merges ; signaler les décisions dont la remarque a changé. Test : merger une tâche placée avant d'autres déjà mergées ne change ni les numéros ni l'état des remarques existantes.",
-  "fixed_in": null
+  "fixed_in": "software-factory (commit de ce correctif)",
+  "fix": "Chaque remarque a une empreinte stable (`key` : tâche, tentative, rôle, fichier, texte ; audit : run_dir + fingerprint). Son numéro lui est donné une fois pour toutes à son apparition (`number_findings`, appelé à chaque merge par `move`, à la fin d'un audit, avant followup/dismiss) et stocké dans state['finding_numbers'] ; followups et dismissed enregistrent les `keys`. Migration (`_migrate_findings`) : chaque décision est rejouée contre la numérotation de l'ancienne version juste avant son événement, les numéros affichés au moment de la migration sont figés, et un événement liste les remarques rouvertes ou refermées. Sur une copie de l'état de resumeBuilder, la migration rouvre exactement #34-#37 et #51-#62. Tests : tests/test_tasks.py (FindingNumbersTest)."
 }

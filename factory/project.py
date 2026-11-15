@@ -171,7 +171,7 @@ def reconfigure(root: Path, config_path: Path, dry_run: bool = False) -> list[st
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def sync_base(root: Path, ref: str | None, run_checks: bool = True) -> str:
+def sync_base(root: Path, ref: str | None, run_checks: bool = True, force: bool = False) -> str:
     """Human: bring commits made outside the factory (skills, agent config, fixes on the main branch) into
     the integration branch, checked like any merge. Task worktrees get them at their next attempt."""
     require_human()
@@ -181,7 +181,7 @@ def sync_base(root: Path, ref: str | None, run_checks: bool = True) -> str:
     cfg = config.load(lay.config)
     sup = Supervisor(root, next(iter(cfg.roles)), "humain-sync-base")
     try:
-        merged = sup.merge_base(ref, run_checks)
+        merged = sup.merge_base(ref, run_checks, force)
     finally:
         sup.close()
     return (f"{ref} est déjà dans {cfg.integration_branch}" if not merged else
@@ -365,7 +365,8 @@ def unpause(root: Path, providers: list[str]) -> list[str]:
         return tasks.lift_pauses(s, providers, "human")
 
 
-ARCHIVED = ("state.json", "config.toml", "contracts", "logs", "errors", "notes.md", "config-history")
+ARCHIVED = ("state.json", "config.toml", "contracts", "logs", "errors", "notes.md", "config-history",
+            "supervisors.log", "supervisors.log.1")
 
 
 def clean(root: Path, integration: bool = False, force: bool = False, discard_integration: bool = False) -> list[str]:
@@ -464,6 +465,11 @@ def graph_text(root: Path) -> str:
     return "\n".join(lines)
 
 
+def _hhmm(stamp: str | None) -> str:
+    """`2026-11-14T13:55:02+0100` → `13:55:02` (the day is today's, nearly always)."""
+    return stamp[11:19] if stamp and len(stamp) >= 19 else (stamp or "?")
+
+
 def supervisors_lines(root: Path) -> list[str]:
     recs = presence.records(Layout(root).agents)
     if not recs:
@@ -475,8 +481,13 @@ def supervisors_lines(root: Path) -> list[str]:
                     f"`factory agent {r.get('role')} --id {r['id']}` reprend ses tâches")
         elif r.get("agent_pid"):
             what = f"{r.get('task')} : agent pid {r['agent_pid']} depuis {r.get('agent_since', '?')}"
+        elif r.get("activity"):      # installation, checks, merge, wait for a lock or a slot (FE-028)
+            tid = r.get("activity_task") or r.get("task")
+            what = (f"{tid} : " if tid else "") + f"{r['activity']} depuis {_hhmm(r.get('activity_since'))}"
         elif r.get("task"):
             what = f"{r['task']} : traitement (checks, revue, merge)"
+        elif r.get("paused_until"):
+            what = f"provider en pause jusqu'à {r['paused_until']}"
         else:
             what = "en attente de travail"
         stop = " — s'arrêtera après sa tâche" if r["alive"] and r.get("stop_requested") else ""

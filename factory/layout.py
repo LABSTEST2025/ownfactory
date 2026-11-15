@@ -35,6 +35,11 @@ class Layout:
         return self.dir / "logs"
 
     @property
+    def supervisors_log(self) -> Path:
+        """Journal of `factory up` and of every supervisor (see runlog.py)."""
+        return self.dir / "supervisors.log"
+
+    @property
     def errors(self) -> Path:
         return self.dir / "errors"
 

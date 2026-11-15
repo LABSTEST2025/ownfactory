@@ -2,6 +2,7 @@
 reinstall only on dependency change, missing result reminder, CLI that never started
 (FE-018, FE-024, FE-026, FE-017, FE-019)."""
 
+import json
 import os
 import subprocess
 import sys
@@ -70,6 +71,25 @@ class ResourcesTest(unittest.TestCase):
         self.assertNotEqual(a._slot_env()["FACTORY_PORT_BASE"], b._slot_env()["FACTORY_PORT_BASE"])
         a.run_once()
         self.assertEqual(seen.read_text().split(), [a._slot_env()["FACTORY_SLOT"], a._slot_env()["FACTORY_PORT_BASE"], "100"])
+
+    # ---- activity shown by `factory status` (FE-028) -----------------------------
+
+    def test_status_shows_installs_and_merges_outside_the_agent(self):
+        seen = self.tmp / "presence.json"
+        info = self.lay().agents / "planner-1.json"
+        self.set_factory(post_worktree=f"cp {info} {seen}")
+        self.init()
+        sup = self.sup("planner")
+        sup.start()
+        sup.run_once()
+        during = json.loads(seen.read_text())
+        self.assertEqual((during["activity"], during["activity_task"]),
+                         ("installation (post_worktree) dans le worktree", "P1"))
+        with sup._merge_lock("merge dans l'intégration", "P1-a"):
+            line = [l for l in project.supervisors_lines(self.repo) if "planner-1" in l][0]
+            self.assertIn("P1-a : merge dans l'intégration depuis", line)
+        line = [l for l in project.supervisors_lines(self.repo) if "planner-1" in l][0]
+        self.assertIn("en attente de travail", line)
 
     # ---- post_worktree killed (FE-018) ------------------------------------------
 

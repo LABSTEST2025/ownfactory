@@ -32,6 +32,7 @@ factory up [--roles coder=2,reviewer=1]  # lance les superviseurs du [pool] qui 
 factory stop [--role R…|--id X…] [--after-task]  # arrêt propre (agent coupé, tâche rendue sans perdre d'essai)
 factory doctor [--probe]         # la machine et les outils conviennent-ils ? (aussi lancé par `up`)
 factory status [--graph]         # suivi : ce qu'attend chaque tâche ; --graph : niveaux, chemin critique
+factory log [-f] [--id coder-1] [-n 50]  # journal des superviseurs et de `up` (.factory/supervisors.log)
 factory proceed <phase|P1>       # barrière humaine : valider une phase ou le plan, lancer l'étape suivante
 factory revise <phase|P1> --note "…"  # barrière humaine : faire retoucher au lieu de valider
 factory unblock <tâche> --note "…"  # remettre une tâche BLOCKED en TODO (tentatives remises à zéro)
@@ -42,7 +43,7 @@ factory unpause [provider…]      # lever la pause d'un provider avant sa repri
 factory recheck                  # relancer les checks finaux après les avoir corrigés à la main
 factory errors [-v] [--family projet|agent|environnement|factory] [--task …]  # incidents à corriger
 factory reconfigure --config F [--dry-run]  # remplacer la config figée (providers, modèles, pool, contrats…)
-factory sync-base [<ref>]        # merger la branche courante dans l'intégration (vérifiée)
+factory sync-base [<ref>] [--force]  # merger la branche courante dans l'intégration (vérifiée)
 factory clean [--integration] [--force [--discard-integration]]   # fin de run : worktrees, branches, archive
 ```
 
@@ -125,6 +126,13 @@ factory findings --dismiss 1 4 --note "doublon de #3"   # écarter sans tâche, 
 soulevées la revoient, et les checks finaux repassent : l'objectif est rouvert. `--dismiss` clôt
 une remarque sans tâche (doublon, déjà corrigée, risque accepté), avec sa raison. `factory status`
 signale les remarques encore ouvertes : ni confiées à un suivi, ni écartées.
+
+Le numéro d'une remarque lui est donné à son apparition (merge, audit) et ne change plus, quel que soit
+l'ordre dans lequel les tâches se mergent ; suivis et écarts sont enregistrés par une empreinte de la
+remarque (tâche, tentative, relecteur, fichier, texte), jamais par sa position. Un état écrit par une
+version antérieure est migré à la première écriture : chaque décision est rejouée contre les numéros
+affichés au moment où elle a été prise, et un événement liste les remarques rouvertes (affichées à tort
+comme traitées) ou refermées.
 
 ### Audit de sécurité final
 
@@ -319,7 +327,11 @@ Le log complet de chaque appel d'agent est dans `.factory/logs/`.
 Un superviseur par identifiant : `.factory/agents/<id>.json` le décrit (tâche, pid de l'agent) tant qu'il
 tient le verrou `<id>.lock`, libéré par le noyau à sa mort. Un second `factory agent … --id coder-1` est
 refusé ; `factory up` ne lance que les identifiants absents (relancer un superviseur mort, ou en ajouter
-avec `--roles coder=3`). `factory status` liste les superviseurs, et signale ceux morts sans s'arrêter.
+avec `--roles coder=3`). `factory status` liste les superviseurs avec ce qu'ils font, agent ou non
+(installation, checks, merge, attente d'un créneau ou du verrou de merge, pause du provider), et signale
+ceux morts sans s'arrêter. `factory up` et chaque superviseur écrivent aussi leurs messages dans
+`.factory/supervisors.log` (rotation à 20 Mo, archivé par `clean`), quelle que soit la redirection du
+terminal : `factory log -f` les suit.
 
 - **Arrêt** (Ctrl-C, SIGTERM, SIGHUP d'un terminal ou d'une session tmux fermés, `factory stop`) : l'agent en
   cours et tout son groupe de processus sont arrêtés, la tâche est rendue sans compter d'essai (son travail
@@ -371,7 +383,10 @@ erreur bloquante (CLI ou outil des checks introuvable, disque plein ; `--skip-do
   Refusé pour ce sur quoi le run est bâti : branche d'intégration, `docs_dir`, phases.
 - `factory sync-base [<ref>]` merge la branche courante (ou `<ref>`) dans l'intégration sous le verrou de
   merge, réinstalle si les dépendances ont changé et relance `integration_checks` ; un conflit ou un échec
-  annule tout. Les tâches la reçoivent à leur prochaine tentative.
+  annule tout. Les tâches la reçoivent à leur prochaine tentative. Une branche qui commite des chemins
+  d'environnement (`node_modules/`, `.venv/`, `venv/`, `__pycache__/` ou ce que l'intégration ignore) est
+  refusée sans `--force` : elle remplacerait les installations de l'intégration. Une tâche qui en commite
+  est renvoyée à son agent.
 - `factory clean --force --discard-integration` abandonne aussi la branche d'intégration non mergée (sa
   ref reste sous `refs/factory-archive/<date>`, notée dans l'archive). `clean` refuse tant que des
   superviseurs tournent, et `init` avertit s'il réutilise une intégration contenant un ancien run.

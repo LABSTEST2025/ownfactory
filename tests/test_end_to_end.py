@@ -379,6 +379,15 @@ class EndToEndTest(unittest.TestCase):
         [err] = self.errors(kind="protected_path")
         self.assertEqual(err["family"], "agent")
 
+    def test_committed_install_directory_is_rejected(self):
+        self.start_code()
+        with mock.patch.dict(os.environ, {"FAKE_TOUCH": "node_modules/left-pad/index.js"}):
+            self.sup("coder").run_once()
+        a = tasks.get(self.state(), "P1-a")
+        self.assertEqual(a["status"], tasks.TODO)
+        self.assertIn("node_modules/left-pad/index.js", a["feedback"][-1]["reason"])
+        self.assertEqual(len(self.errors(kind="environment_path")), 1)
+
     def test_plan_can_allow_a_protected_file_and_the_gate_shows_it(self):
         project.init(self.repo, "goal.md", self.cfg_path, phases=[])
         with mock.patch.dict(os.environ, {"FAKE_ALLOW": "Makefile"}):

@@ -1,7 +1,7 @@
 {
   "id": "FE-028",
   "observed_in": "resumeBuilder (/home/hermes/coding/resumeBuilder), run lancé le 2026-11-13 (factory c7b5313)",
-  "status": "open",
+  "status": "fixed",
   "severity": "medium",
   "component": "factory/supervisor.py (fichier de présence .factory/agents/<id>.json), factory/cli.py (status)",
   "observed_at": "2026-11-14T13:55Z",
@@ -14,5 +14,6 @@
   "impact": "L'humain croit la factory inactive ou bloquée, et risque de redémarrer en pleine opération ; diagnostic par ps/readlink nécessaire.",
   "workaround": "ps + readlink /proc/<pid>/cwd.",
   "proposed_fix": "Champ `activity` (installation | attente du verrou d'installation/de checks/de merge | checks | revue | merge | pause provider) avec la tâche et l'heure de début, mis à jour à chaque étape ; affiché par `factory status`.",
-  "fixed_in": null
+  "fixed_in": "software-factory (commit de ce correctif)",
+  "fix": "Le superviseur tient une pile d'activités reflétée dans le fichier de présence (`activity`, `activity_task`, `activity_since`) : installation (post_worktree), attente d'un créneau install/checks, checks, attente du verrou de merge, merge, checks finaux, audit, synchronisation ; `paused_until` pendant une pause du provider. `factory status` les affiche. Test : tests/test_resources.py."
 }

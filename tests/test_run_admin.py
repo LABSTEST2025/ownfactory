@@ -116,6 +116,24 @@ class RunAdminTest(unittest.TestCase):
         self.assertEqual(gitops.head(integ), head)
         self.assertTrue(gitops.is_clean(integ))
 
+    def test_sync_base_refuses_committed_environment_paths_unless_forced(self):
+        self.init()
+        integ = self.lay().integration_wt
+        head = gitops.head(integ)
+        (self.repo / ".gitignore").write_text(".env.local\n")
+        e2e.sh(self.repo, "add", ".gitignore")
+        e2e.sh(self.repo, "commit", "-qm", "ignore")
+        project.sync_base(self.repo, None, run_checks=False)
+        head = gitops.head(integ)
+        (self.repo / "node_modules").symlink_to(integ)        # the FE-029 mistake: a link to the integration's
+        (self.repo / ".env.local").write_text("X=1\n")
+        e2e.sh(self.repo, "add", "-f", "node_modules", ".env.local")
+        e2e.sh(self.repo, "commit", "-qm", "oops")
+        with self.assertRaisesRegex(gitops.GitError, r"chemins d'environnement.*\.env\.local, node_modules"):
+            project.sync_base(self.repo, None, run_checks=False)
+        self.assertEqual(gitops.head(integ), head)
+        self.assertIn("mergé", project.sync_base(self.repo, None, run_checks=False, force=True))
+
     # ---- clean --discard-integration and init's warning ----------------------------
 
     def test_discard_integration_keeps_a_recoverable_ref(self):

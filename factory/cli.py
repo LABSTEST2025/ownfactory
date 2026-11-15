@@ -1,8 +1,9 @@
-"""Command line: `factory init|status|doctor|errors|findings|followup|audit|agent|up|stop|proceed|revise|recheck|unblock|release|resume|note|unpause|reconfigure|sync-base|clean|validate`."""
+"""Command line: `factory init|status|log|doctor|errors|findings|followup|audit|agent|up|stop|proceed|revise|recheck|unblock|release|resume|note|unpause|reconfigure|sync-base|clean|validate`."""
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import signal
@@ -11,7 +12,7 @@ import sys
 import time
 from pathlib import Path
 
-from factory import config, doctor, envfile, errors, gitops, presence, project, results, tasks
+from factory import config, doctor, envfile, errors, gitops, presence, project, results, runlog, tasks
 from factory.layout import Layout
 from factory.state import Blackboard
 from factory.supervisor import STOP_SIGNALS, Stopping, Supervisor
@@ -56,7 +57,14 @@ def cmd_status(a: argparse.Namespace) -> int:
 
 def cmd_agent(a: argparse.Namespace) -> int:
     agent_id = presence.check_id(a.id or f"{a.role}-1")
-    sup = Supervisor(_root(a.root), a.role, agent_id)
+    root = _root(a.root)
+    journal = Layout(root).supervisors_log
+
+    def log(line: str) -> None:      # the terminal, and the journal whatever the terminal does (FE-030)
+        runlog.append(journal, line)     # first: a closed terminal makes print raise
+        print(line, flush=True)
+
+    sup = Supervisor(root, a.role, agent_id, log=log)
     try:
         if not a.once:
             sup.run_forever(poll_s=a.poll)
@@ -107,6 +115,11 @@ def cmd_up(a: argparse.Namespace) -> int:
         if doctor.exit_code(findings) == 2:
             print("Corrigez d'abord les erreurs bloquantes (ou `factory up --skip-doctor`).", file=sys.stderr)
             return 2
+    def say(msg: str) -> None:
+        runlog.append(lay.supervisors_log, runlog.stamp("up", msg.strip()))
+        with contextlib.suppress(OSError):    # terminal gone (tmux closed): the journal still has it
+            print(msg, flush=True)
+
     pkg_parent = str(Path(__file__).resolve().parent.parent)
     # PYTHONUNBUFFERED: through a pipe (`factory up | tee up.log`) Python would hold the supervisors'
     # messages in its buffer for hours.
@@ -124,7 +137,7 @@ def cmd_up(a: argparse.Namespace) -> int:
         for i in range(1, n + 1):
             agent_id = f"{role}-{i}"
             if presence.is_alive(lay.agents, agent_id):
-                print(f"{agent_id} tourne déjà : ignoré", flush=True)
+                say(f"{agent_id} tourne déjà : ignoré")
                 continue
             running[agent_id] = (launch(role, agent_id), role)
     if not running:
@@ -135,15 +148,15 @@ def cmd_up(a: argparse.Namespace) -> int:
     def forward(signum: int, frame: object) -> None:
         stops.append(signum)
         if len(stops) == 1:
-            print("\nArrêt : agents en cours coupés, tâches rendues sans perdre d'essai ; un résultat en cours de "
-                  "traitement est d'abord terminé (Ctrl-C à nouveau pour l'interrompre).", flush=True)
+            say("\nArrêt : agents en cours coupés, tâches rendues sans perdre d'essai ; un résultat en cours de "
+                "traitement est d'abord terminé (Ctrl-C à nouveau pour l'interrompre).")
         for p, _ in running.values():
             if p.poll() is None:
                 p.send_signal(signal.SIGTERM)
 
     old = {sig: signal.signal(sig, forward) for sig in STOP_SIGNALS}
-    print(f"{len(running)} superviseur(s) lancé(s). Ctrl-C ou `factory stop` pour arrêter. Suivi : `factory status`.",
-          flush=True)
+    say(f"{len(running)} superviseur(s) lancé(s) : {', '.join(running)}. Ctrl-C ou `factory stop` pour arrêter. "
+        "Suivi : `factory status`, journal : `factory log -f`.")
     codes: list[int] = []
     deaths: dict[str, list[float]] = {}
     due: dict[str, tuple[float, str]] = {}      # agent id -> (when to restart it, role)
@@ -162,10 +175,10 @@ def cmd_up(a: argparse.Namespace) -> int:
                 recent = [t for t in deaths.get(agent_id, []) if time.monotonic() - t < 3600] + [time.monotonic()]
                 deaths[agent_id] = recent
                 if len(recent) > RESTARTS_PER_HOUR:
-                    print(f"{agent_id} mort {len(recent)} fois en une heure (code {code}) : plus relancé, voir "
-                          "`factory errors`", flush=True)
+                    say(f"{agent_id} mort {len(recent)} fois en une heure (code {code}) : plus relancé, voir "
+                        "`factory errors`")
                     continue
-                print(f"{agent_id} mort (code {code}) : relancé dans {RESTART_DELAY_S:g} s", flush=True)
+                say(f"{agent_id} mort (code {code}) : relancé dans {RESTART_DELAY_S:g} s")
                 due[agent_id] = (time.monotonic() + RESTART_DELAY_S, role)
             for agent_id, (when, role) in list(due.items()):
                 if stops:
@@ -180,6 +193,22 @@ def cmd_up(a: argparse.Namespace) -> int:
         for sig, h in old.items():
             signal.signal(sig, h)
     return 130 if stops else max(codes, default=0)
+
+
+def cmd_log(a: argparse.Namespace) -> int:
+    path = Layout(_root(a.root)).supervisors_log
+    for line in runlog.tail(path, a.lines, a.id):
+        print(line)
+    if not a.follow:
+        if not path.exists() and not path.with_name(path.name + ".1").exists():
+            print("Journal vide : aucun superviseur n'a encore tourné avec cette version (`factory up`).")
+        return 0
+    try:
+        for line in runlog.follow(path, a.id):
+            print(line, flush=True)
+    except KeyboardInterrupt:
+        return 0
+    return 0
 
 
 def cmd_stop(a: argparse.Namespace) -> int:
@@ -388,7 +417,7 @@ def cmd_reconfigure(a: argparse.Namespace) -> int:
 
 
 def cmd_sync_base(a: argparse.Namespace) -> int:
-    print(project.sync_base(_root(a.root), a.ref, run_checks=not a.no_checks))
+    print(project.sync_base(_root(a.root), a.ref, run_checks=not a.no_checks, force=a.force))
     return 0
 
 
@@ -462,6 +491,12 @@ def build_parser() -> argparse.ArgumentParser:
                                    "(sans nombre : celui du [pool])")
     s.add_argument("--skip-doctor", action="store_true", help="lancer malgré les erreurs bloquantes de `factory doctor`")
     s.set_defaults(fn=cmd_up)
+
+    s = sub.add_parser("log", help="journal des superviseurs (.factory/supervisors.log) : revues, merges, pauses")
+    s.add_argument("-f", "--follow", action="store_true", help="suivre les nouvelles lignes")
+    s.add_argument("--id", help="seulement ce superviseur (ex. coder-1, up)")
+    s.add_argument("-n", "--lines", type=int, default=50, help="dernières lignes affichées (0 : tout ; défaut 50)")
+    s.set_defaults(fn=cmd_log)
 
     s = sub.add_parser("stop", help="arrêter proprement des superviseurs (défaut : tous)")
     s.add_argument("--role", nargs="+", help="seulement ces rôles")
@@ -540,6 +575,8 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("sync-base", help="merger la branche courante (ou une ref) dans l'intégration, vérifiée")
     s.add_argument("ref", nargs="?", help="défaut : la branche courante du dépôt")
     s.add_argument("--no-checks", action="store_true", help="sans relancer integration_checks")
+    s.add_argument("--force", action="store_true",
+                   help="accepter une branche qui commite node_modules/, .venv/… ou des fichiers ignorés")
     s.set_defaults(fn=cmd_sync_base)
 
     s = sub.add_parser("doctor", help="la machine et les outils conviennent-ils au run ? (mémoire, CLI, outils)")

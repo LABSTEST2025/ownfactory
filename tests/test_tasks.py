@@ -284,3 +284,52 @@ class RunShellTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             ok, _ = run_shell("read -r answer", Path(d), timeout_s=5)   # stdin closed: read fails, no timeout
             self.assertFalse(ok)
+
+
+class FindingNumbersTest(unittest.TestCase):
+    """FE-027: a task merged out of plan order must not renumber or reassign earlier findings."""
+
+    @staticmethod
+    def reviewed(tid, *issues):
+        t = T.new_task(tid, "code", "d", "w", "g")
+        t["status"], t["attempt"] = T.APPROVED, 1
+        t["reviews"] = [{"attempt": 1, "role": "reviewer",
+                         "findings": [{"severity": "minor", "file": f"{tid}.py", "issue": i} for i in issues]}]
+        return t
+
+    def test_merge_out_of_plan_order_keeps_numbers_and_decisions(self):
+        early, late = self.reviewed("early", "e1", "e2"), self.reviewed("late", "l1", "l2")
+        s = state_with(early, late)                    # `early` comes first in the plan…
+        T.move(s, late, T.MERGED, "sup")               # …but `late` merges first
+        self.assertEqual([(f["n"], f["issue"]) for f in T.minor_findings(s)], [(1, "l1"), (2, "l2")])
+        T.dismiss_findings(s, [2], "nope", "human")
+        tid = T.create_followup(s, [1], "", "human")
+        T.move(s, early, T.MERGED, "sup")
+        found = {f["n"]: f for f in T.minor_findings(s)}
+        self.assertEqual({n: f["issue"] for n, f in found.items()}, {1: "l1", 2: "l2", 3: "e1", 4: "e2"})
+        self.assertEqual((found[1]["followup"], found[2]["dismissed"]), (tid, "nope"))
+        self.assertTrue(T.is_open(found[3]) and T.is_open(found[4]))
+
+    def test_readers_number_new_findings_after_the_stored_ones(self):
+        a, b = self.reviewed("a", "a1"), self.reviewed("b", "b1")
+        s = state_with(b, a)
+        T.move(s, a, T.MERGED, "sup")
+        b["status"] = T.MERGED                         # merged without `move` (not numbered yet)
+        self.assertEqual([(f["n"], f["issue"]) for f in T.minor_findings(s)], [(1, "a1"), (2, "b1")])
+
+    def test_legacy_decisions_are_replayed_against_the_numbers_shown_then(self):
+        early, late = self.reviewed("early", "e1"), self.reviewed("late", "l1")
+        s = state_with(early, late)
+        T.move(s, late, T.MERGED, "sup")
+        T.dismiss_findings(s, [1], "about l1", "human")
+        T.move(s, early, T.MERGED, "sup")
+        for d in s["dismissed"]:                       # what the former code stored
+            del d["keys"]
+        del s["finding_numbers"]
+        s["events"] = [e for e in s["events"] if "FE-027" not in (e.get("note") or "")]
+        found = T.minor_findings(s)                    # former numbering now: e1 = #1, l1 = #2
+        self.assertEqual([(f["n"], f["issue"], f["dismissed"]) for f in found],
+                         [(1, "e1", None), (2, "l1", "about l1")])
+        T.number_findings(s)
+        self.assertIn("rouvertes : #1", s["events"][-1]["note"])
+        self.assertIn("refermées : #2", s["events"][-1]["note"])
